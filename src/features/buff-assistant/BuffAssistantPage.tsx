@@ -1998,7 +1998,7 @@ function SoundRow({
         </SelectContent>
       </Select>
       <Button
-        aria-label={`上传${label} WAV`}
+        aria-label={`上传${label}音频`}
         className="buff-sound-row__upload"
         disabled={uploading}
         size="compact"

@@ -1159,8 +1159,8 @@ pub async fn import_buff_assistant_sound(
     let mut dialog = app
         .dialog()
         .file()
-        .set_title(format!("选择{} WAV", sound_cue_label(cue)))
-        .add_filter("WAV 音频", &["wav"]);
+        .set_title(format!("选择{}音频", sound_cue_label(cue)))
+        .add_filter("音频文件", &["wav", "mp3"]);
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
     }
@@ -1169,14 +1169,14 @@ pub async fn import_buff_assistant_sound(
     };
     let path = path
         .into_path()
-        .map_err(|error| format!("读取所选 WAV 路径失败：{error}"))?;
+        .map_err(|error| format!("读取所选音频路径失败：{error}"))?;
     storage::validate_sound_asset_candidate(&path)?;
-    audio::validate_wav_file(&path)?;
+    audio::validate_audio_file(&path)?;
     let directory = state.lock().storage_directory.clone();
     let asset_id = format!("{}-{}", sound_cue_id(cue), now_millis());
     let asset = storage::import_sound_asset(&directory, &path, &asset_id)?;
     let copied = storage::custom_sound_path(&directory, &asset.asset_id)?;
-    if let Err(error) = audio::validate_wav_file(&copied) {
+    if let Err(error) = audio::validate_audio_file(&copied) {
         let _ = std::fs::remove_file(copied);
         return Err(error);
     }
@@ -1933,7 +1933,7 @@ fn preload_monitor_sounds(state: &BuffAssistant) {
                             .flatten()
                     })
                     .filter_map(|source| match source {
-                        ResolvedSoundSource::Wav(path) => Some(path),
+                        ResolvedSoundSource::File(path) => Some(path),
                         ResolvedSoundSource::Sine => None,
                     })
             })
@@ -1951,13 +1951,13 @@ fn resolve_sound_source(
         BuffSoundSource::Sine => Ok(ResolvedSoundSource::Sine),
         BuffSoundSource::Template { template_id } => {
             storage::template_sound_path(&inner.sound_templates, template_id, cue)
-                .map(ResolvedSoundSource::Wav)
+                .map(ResolvedSoundSource::File)
                 .ok_or_else(|| format!("提示音模板不存在：{template_id}"))
         }
         BuffSoundSource::Custom { asset_id, .. } => {
             let path = storage::custom_sound_path(&inner.storage_directory, asset_id)?;
             if path.is_file() {
-                Ok(ResolvedSoundSource::Wav(path))
+                Ok(ResolvedSoundSource::File(path))
             } else {
                 Err("自定义提示音文件不存在，请重新上传".into())
             }

@@ -25,7 +25,7 @@ const AUDIO_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug)]
 pub enum ResolvedSoundSource {
     Sine,
-    Wav(PathBuf),
+    File(PathBuf),
 }
 
 struct AudioRequest {
@@ -88,7 +88,7 @@ impl AudioEngine {
 
                 match command {
                     None => {}
-                    Some(AudioCommand::Preload(paths)) => preload_wavs(paths, &mut cache),
+                    Some(AudioCommand::Preload(paths)) => preload_audio_files(paths, &mut cache),
                     Some(AudioCommand::Play(request)) => {
                         if let Err(error) = play_request(
                             request,
@@ -265,7 +265,7 @@ fn play_request(
     next.set_volume(request.volume.clamp(0.0, 1.0));
     match request.source {
         ResolvedSoundSource::Sine => next.append(sine_wave(request.cue)),
-        ResolvedSoundSource::Wav(path) => match cached_wav(&path, cache) {
+        ResolvedSoundSource::File(path) => match cached_audio(&path, cache) {
             Ok(sound) => next.append(sound),
             Err(_) => next.append(sine_wave(request.cue)),
         },
@@ -367,39 +367,39 @@ fn should_release_audio_session(
     }
 }
 
-fn preload_wavs(paths: Vec<PathBuf>, cache: &mut HashMap<PathBuf, SamplesBuffer>) {
+fn preload_audio_files(paths: Vec<PathBuf>, cache: &mut HashMap<PathBuf, SamplesBuffer>) {
     for path in paths.into_iter().collect::<HashSet<_>>() {
-        let _ = cached_wav(&path, cache);
+        let _ = cached_audio(&path, cache);
     }
 }
 
-pub fn validate_wav_file(path: &Path) -> Result<(), String> {
-    decode_wav(path).map(|_| ())
+pub fn validate_audio_file(path: &Path) -> Result<(), String> {
+    decode_audio(path).map(|_| ())
 }
 
-fn cached_wav(
+fn cached_audio(
     path: &Path,
     cache: &mut HashMap<PathBuf, SamplesBuffer>,
 ) -> Result<SamplesBuffer, String> {
     if let Some(sound) = cache.get(path) {
         return Ok(sound.clone());
     }
-    let sound = decode_wav(path)?;
+    let sound = decode_audio(path)?;
     cache.insert(path.to_path_buf(), sound.clone());
     Ok(sound)
 }
 
-fn decode_wav(path: &Path) -> Result<SamplesBuffer, String> {
-    let file = File::open(path).map_err(|error| format!("读取 WAV 文件失败：{error}"))?;
-    let decoder = Decoder::try_from(file).map_err(|error| format!("WAV 解码失败：{error}"))?;
+fn decode_audio(path: &Path) -> Result<SamplesBuffer, String> {
+    let file = File::open(path).map_err(|error| format!("读取音频文件失败：{error}"))?;
+    let decoder = Decoder::try_from(file).map_err(|error| format!("音频解码失败：{error}"))?;
     let duration = decoder
         .total_duration()
-        .ok_or_else(|| "无法确定 WAV 时长".to_string())?;
+        .ok_or_else(|| "无法确定音频时长".to_string())?;
     if duration.is_zero() {
-        return Err("WAV 文件没有可播放内容".into());
+        return Err("音频文件没有可播放内容".into());
     }
     if duration > MAX_SOUND_DURATION {
-        return Err("WAV 文件不能超过 10 秒".into());
+        return Err("音频文件不能超过 10 秒".into());
     }
     let channels = decoder.channels();
     let sample_rate = decoder.sample_rate();
@@ -432,10 +432,10 @@ mod tests {
             .join("resources/buff-sounds/template-1/triggered.wav");
         let mut cache = HashMap::new();
 
-        preload_wavs(vec![path.clone(), path.clone()], &mut cache);
+        preload_audio_files(vec![path.clone(), path.clone()], &mut cache);
 
         assert_eq!(cache.len(), 1);
-        assert!(cached_wav(&path, &mut cache).is_ok());
+        assert!(cached_audio(&path, &mut cache).is_ok());
         assert_eq!(cache.len(), 1);
     }
 
@@ -443,7 +443,7 @@ mod tests {
     fn preload_ignores_invalid_paths_without_poisoning_the_cache() {
         let mut cache = HashMap::new();
 
-        preload_wavs(vec![PathBuf::from("missing-sound.wav")], &mut cache);
+        preload_audio_files(vec![PathBuf::from("missing-sound.wav")], &mut cache);
 
         assert!(cache.is_empty());
     }

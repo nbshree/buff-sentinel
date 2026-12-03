@@ -23,6 +23,7 @@ const SOUND_ASSETS_DIRECTORY: &str = "sound-assets";
 const LEGACY_MASK_CREDENTIALS_FILE: &str = "ai-mask-credentials.json";
 const MAX_SOUND_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MULTI_LISTENER_SCHEMA_VERSION: u32 = 10;
+const SUPPORTED_AUDIO_EXTENSIONS: [&str; 2] = ["wav", "mp3"];
 
 #[derive(Clone)]
 pub struct SoundTemplate {
@@ -38,6 +39,10 @@ struct SoundTemplateFiles {
     prewarn_three: String,
     prewarn_two: String,
     prewarn_one: String,
+    #[serde(default)]
+    prompt_appeared: Option<String>,
+    #[serde(default)]
+    prompt_finished: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,8 +201,16 @@ pub fn template_sound_path(
         BuffSoundCue::PrewarnThree => &template.files.prewarn_three,
         BuffSoundCue::PrewarnTwo => &template.files.prewarn_two,
         BuffSoundCue::PrewarnOne => &template.files.prewarn_one,
-        BuffSoundCue::PromptAppeared => &template.files.triggered,
-        BuffSoundCue::PromptFinished => &template.files.prewarn_one,
+        BuffSoundCue::PromptAppeared => template
+            .files
+            .prompt_appeared
+            .as_deref()
+            .unwrap_or(&template.files.triggered),
+        BuffSoundCue::PromptFinished => template
+            .files
+            .prompt_finished
+            .as_deref()
+            .unwrap_or(&template.files.prewarn_one),
     };
     Some(template.directory.join(file_name))
 }
@@ -208,17 +221,19 @@ pub fn import_sound_asset(
     asset_id: &str,
 ) -> Result<BuffCustomSoundAsset, String> {
     validate_sound_asset_candidate(source)?;
+    let extension =
+        audio_file_extension(source).ok_or_else(|| "仅支持 WAV 或 MP3 文件".to_string())?;
     let file_name = source
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "无法读取 WAV 文件名".to_string())?
+        .ok_or_else(|| "无法读取音频文件名".to_string())?
         .to_string();
     let target_directory = directory.join(SOUND_ASSETS_DIRECTORY);
     fs::create_dir_all(&target_directory)
         .map_err(|error| format!("创建自定义声音目录失败：{error}"))?;
-    let target = target_directory.join(format!("{}.wav", safe_asset_id(asset_id)?));
-    fs::copy(source, target).map_err(|error| format!("保存自定义 WAV 失败：{error}"))?;
+    let target = target_directory.join(format!("{}.{extension}", safe_asset_id(asset_id)?));
+    fs::copy(source, target).map_err(|error| format!("保存自定义音频失败：{error}"))?;
     Ok(BuffCustomSoundAsset {
         asset_id: asset_id.to_string(),
         file_name,
@@ -226,27 +241,29 @@ pub fn import_sound_asset(
 }
 
 pub fn validate_sound_asset_candidate(source: &Path) -> Result<(), String> {
-    let metadata = fs::metadata(source).map_err(|error| format!("读取 WAV 文件失败：{error}"))?;
+    let metadata = fs::metadata(source).map_err(|error| format!("读取音频文件失败：{error}"))?;
     if !metadata.is_file() {
-        return Err("请选择 WAV 文件".into());
+        return Err("请选择 WAV 或 MP3 文件".into());
     }
     if metadata.len() > MAX_SOUND_FILE_BYTES {
-        return Err("WAV 文件不能超过 10 MiB".into());
+        return Err("音频文件不能超过 10 MiB".into());
     }
-    if source
-        .extension()
-        .and_then(|value| value.to_str())
-        .is_none_or(|value| !value.eq_ignore_ascii_case("wav"))
-    {
-        return Err("仅支持 WAV 文件".into());
+    if audio_file_extension(source).is_none() {
+        return Err("仅支持 WAV 或 MP3 文件".into());
     }
     Ok(())
 }
 
 pub fn custom_sound_path(directory: &Path, asset_id: &str) -> Result<PathBuf, String> {
-    Ok(directory
-        .join(SOUND_ASSETS_DIRECTORY)
-        .join(format!("{}.wav", safe_asset_id(asset_id)?)))
+    let safe_id = safe_asset_id(asset_id)?;
+    let assets_directory = directory.join(SOUND_ASSETS_DIRECTORY);
+    for extension in SUPPORTED_AUDIO_EXTENSIONS {
+        let candidate = assets_directory.join(format!("{safe_id}.{extension}"));
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Ok(assets_directory.join(format!("{safe_id}.wav")))
 }
 
 pub fn validate_sound_sources(
@@ -290,24 +307,24 @@ fn validate_sound_template(
     if manifest.name.trim().is_empty() {
         return Err(format!("模板 {} 没有显示名称", manifest.id));
     }
-    for file_name in [
+    let mut audio_files = vec![
         &manifest.files.triggered,
         &manifest.files.prewarn_three,
         &manifest.files.prewarn_two,
         &manifest.files.prewarn_one,
-    ] {
+    ];
+    audio_files.extend(manifest.files.prompt_appeared.as_ref());
+    audio_files.extend(manifest.files.prompt_finished.as_ref());
+    for file_name in audio_files {
         let path = Path::new(file_name);
         if path.file_name() != Some(path.as_os_str())
-            || path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_none_or(|value| !value.eq_ignore_ascii_case("wav"))
+            || audio_file_extension(path).is_none()
             || !directory.join(path).is_file()
         {
-            return Err(format!("模板 {} 的 WAV 文件不完整", manifest.id));
+            return Err(format!("模板 {} 的音频文件不完整", manifest.id));
         }
-        audio::validate_wav_file(&directory.join(path))
-            .map_err(|error| format!("模板 {} 的 WAV 无效：{error}", manifest.id))?;
+        audio::validate_audio_file(&directory.join(path))
+            .map_err(|error| format!("模板 {} 的音频无效：{error}", manifest.id))?;
     }
     Ok(SoundTemplate {
         summary: BuffSoundTemplateSummary {
@@ -326,13 +343,16 @@ pub fn cleanup_unused_sound_assets(directory: &Path, config: &BuffAssistantConfi
     };
     let used = sound_sources(config)
         .filter_map(|source| match source {
-            BuffSoundSource::Custom { asset_id, .. } => Some(format!("{asset_id}.wav")),
+            BuffSoundSource::Custom { asset_id, .. } => Some(asset_id.clone()),
             _ => None,
         })
         .collect::<std::collections::HashSet<_>>();
     for entry in entries.flatten() {
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if !used.contains(&file_name) {
+        let path = entry.path();
+        let Some(file_stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if audio_file_extension(&path).is_some() && !used.contains(file_stem) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -367,6 +387,13 @@ fn safe_asset_id(asset_id: &str) -> Result<&str, String> {
     } else {
         Err("自定义提示音标识无效".into())
     }
+}
+
+fn audio_file_extension(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    SUPPORTED_AUDIO_EXTENSIONS
+        .contains(&extension.as_str())
+        .then_some(extension)
 }
 
 pub fn save_template(
@@ -488,8 +515,18 @@ mod tests {
             BuffSoundCue::PromptFinished,
         ] {
             let path = template_sound_path(&templates, "template-1", cue).unwrap();
-            audio::validate_wav_file(&path).unwrap();
+            audio::validate_audio_file(&path).unwrap();
         }
+        assert!(
+            template_sound_path(&templates, "template-1", BuffSoundCue::PromptAppeared)
+                .unwrap()
+                .ends_with("prompt-appeared.mp3")
+        );
+        assert!(
+            template_sound_path(&templates, "template-1", BuffSoundCue::PromptFinished)
+                .unwrap()
+                .ends_with("prompt-finished.mp3")
+        );
     }
 
     #[test]
@@ -535,6 +572,31 @@ mod tests {
         let error = validate_sound_asset_candidate(&path).unwrap_err();
         assert!(error.contains("10 MiB"));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn custom_mp3_sound_preserves_the_mp3_extension() {
+        let directory = std::env::temp_dir().join(format!(
+            "buff-sentinel-mp3-sound-storage-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("buff-sounds")
+            .join("template-1")
+            .join("prompt-appeared.mp3");
+
+        let asset = import_sound_asset(&directory, &source, "prompt-mp3-test").unwrap();
+        let path = custom_sound_path(&directory, &asset.asset_id).unwrap();
+
+        assert_eq!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("mp3")
+        );
+        assert!(path.is_file());
+        assert_eq!(asset.file_name, "prompt-appeared.mp3");
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

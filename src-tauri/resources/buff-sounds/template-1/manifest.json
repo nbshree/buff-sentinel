@@ -5,6 +5,8 @@
     "triggered": "triggered.wav",
     "prewarnThree": "prewarn-three.wav",
     "prewarnTwo": "prewarn-two.wav",
-    "prewarnOne": "prewarn-one.wav"
+    "prewarnOne": "prewarn-one.wav",
+    "promptAppeared": "prompt-appeared.mp3",
+    "promptFinished": "prompt-finished.mp3"
   }
 }
