@@ -43,7 +43,8 @@ export type BuffTemplatePreview = {
   crop: NormalizedRect | null
 }
 
-export type BuffSoundCue = 'triggered' | 'prewarnThree' | 'prewarnTwo' | 'prewarnOne'
+export type BuffSoundCue =
+  'triggered' | 'prewarnThree' | 'prewarnTwo' | 'prewarnOne' | 'promptAppeared' | 'promptFinished'
 
 export type BuffSoundTemplateSummary = {
   id: string
@@ -72,6 +73,13 @@ export type BuffSoundSettings = {
   volume: number
 }
 
+export type BuffPromptSoundSettings = {
+  appearedEnabled: boolean
+  finishedEnabled: boolean
+  appearedSource: BuffSoundSource
+  finishedSource: BuffSoundSource
+}
+
 export type BuffAudioOutputDevice = {
   id: string
   name: string
@@ -96,6 +104,7 @@ export type BuffCaptureSettings = {
 }
 
 export type BuffMatchMode = 'pixel' | 'brightText'
+export type BuffListenerKind = 'cycle' | 'prompt'
 
 export type BuffListenerSettings = {
   cycleMs: number
@@ -105,6 +114,7 @@ export type BuffListenerSettings = {
   confirmFrames: number
   missingFrames: number
   sound: BuffSoundSettings
+  promptSound: BuffPromptSoundSettings
 }
 
 export type BuffGlobalSettings = {
@@ -117,6 +127,7 @@ export type BuffGlobalSettings = {
 export type BuffListenerConfig = {
   id: string
   name: string
+  kind: BuffListenerKind
   enabled: boolean
   hideInOverlay: boolean
   template: BuffTemplateSummary | null
@@ -261,6 +272,7 @@ export type BuffSentinelAPI = {
   getBuffListenerTemplate: (listenerId: string) => Promise<BuffTemplatePreview>
   saveBuffListener: (
     listenerId: string | null,
+    kind: BuffListenerKind,
     name: string,
     enabled: boolean,
     hideInOverlay: boolean,
@@ -395,6 +407,7 @@ export const buffSentinelApi: BuffSentinelAPI = {
     callTauri(() => invoke<BuffTemplatePreview>('get_buff_listener_template', { listenerId })),
   saveBuffListener: (
     listenerId,
+    kind,
     name,
     enabled,
     hideInOverlay,
@@ -407,6 +420,7 @@ export const buffSentinelApi: BuffSentinelAPI = {
       invoke<BuffAssistantState>('save_buff_listener', {
         request: {
           listenerId,
+          kind,
           name,
           enabled,
           hideInOverlay,

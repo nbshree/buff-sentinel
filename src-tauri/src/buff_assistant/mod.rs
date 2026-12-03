@@ -32,11 +32,12 @@ use image::{DynamicImage, GrayImage, Luma, RgbaImage};
 pub use model::{
     BorderlessCaptureAccessResult, BuffAssistantActivity, BuffAssistantConfig, BuffAssistantState,
     BuffAudioOutputDevice, BuffCaptureRestoreStatus, BuffCustomSoundAsset, BuffGlobalSettings,
-    BuffListenerConfig, BuffListenerRuntimeState, BuffListenerSettings, BuffOverlayColorScheme,
-    BuffOverlayItem, BuffOverlayMode, BuffOverlayState, BuffSoundCue, BuffSoundSource,
-    BuffSoundTemplateSummary, BuffTarget, BuffTemplatePreview, CapturePreview,
-    CaptureWindowCandidate, DEFAULT_OVERLAY_HEIGHT, MAX_LISTENERS, MAX_OVERLAY_HEIGHT,
-    MAX_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT, MIN_OVERLAY_WIDTH, NormalizedRect,
+    BuffListenerConfig, BuffListenerKind, BuffListenerRuntimeState, BuffListenerSettings,
+    BuffOverlayColorScheme, BuffOverlayItem, BuffOverlayMode, BuffOverlayState,
+    BuffPromptSoundSettings, BuffSoundCue, BuffSoundSource, BuffSoundTemplateSummary, BuffTarget,
+    BuffTemplatePreview, CapturePreview, CaptureWindowCandidate, DEFAULT_OVERLAY_HEIGHT,
+    MAX_LISTENERS, MAX_OVERLAY_HEIGHT, MAX_OVERLAY_WIDTH, MIN_OVERLAY_HEIGHT, MIN_OVERLAY_WIDTH,
+    NormalizedRect,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -44,7 +45,9 @@ use tauri::{
     WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::DialogExt;
-use timeline::{BuffTimeline, TimelineAction, TimelinePhase};
+use timeline::{
+    BuffPromptTimeline, BuffTimeline, PromptTimelineAction, TimelineAction, TimelinePhase,
+};
 
 const MONITOR_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OVERLAY_LABEL: &str = "buff-overlay";
@@ -125,17 +128,104 @@ struct ListenerRuntime {
     expected_at_unix_ms: Option<i64>,
     last_confidence: f32,
     last_error: Option<String>,
-    timeline: BuffTimeline,
+    timeline: ListenerTimeline,
+}
+
+enum ListenerTimeline {
+    Cycle(BuffTimeline),
+    Prompt(BuffPromptTimeline),
+}
+
+enum ListenerAction {
+    Cycle(TimelineAction),
+    Prompt(PromptTimelineAction),
 }
 
 impl ListenerRuntime {
-    fn new(settings: &BuffListenerSettings) -> Self {
+    fn new(kind: BuffListenerKind, settings: &BuffListenerSettings) -> Self {
         Self {
             activity: BuffAssistantActivity::Stopped,
             expected_at_unix_ms: None,
             last_confidence: 0.0,
             last_error: None,
-            timeline: BuffTimeline::new(settings.cycle_ms),
+            timeline: match kind {
+                BuffListenerKind::Cycle => {
+                    ListenerTimeline::Cycle(BuffTimeline::new(settings.cycle_ms))
+                }
+                BuffListenerKind::Prompt => {
+                    ListenerTimeline::Prompt(BuffPromptTimeline::new(settings.cycle_ms))
+                }
+            },
+        }
+    }
+
+    fn start_waiting(&mut self, kind: BuffListenerKind, settings: &BuffListenerSettings) {
+        match (&mut self.timeline, kind) {
+            (ListenerTimeline::Cycle(timeline), BuffListenerKind::Cycle) => {
+                timeline.start_waiting_with_grace(settings.cycle_ms, settings.deadline_grace_ms);
+            }
+            (ListenerTimeline::Prompt(timeline), BuffListenerKind::Prompt) => {
+                timeline.start_waiting(settings.cycle_ms);
+            }
+            (timeline, kind) => {
+                *timeline = match kind {
+                    BuffListenerKind::Cycle => {
+                        let mut timeline = BuffTimeline::new(settings.cycle_ms);
+                        timeline.start_waiting_with_grace(
+                            settings.cycle_ms,
+                            settings.deadline_grace_ms,
+                        );
+                        ListenerTimeline::Cycle(timeline)
+                    }
+                    BuffListenerKind::Prompt => {
+                        let mut timeline = BuffPromptTimeline::new(settings.cycle_ms);
+                        timeline.start_waiting(settings.cycle_ms);
+                        ListenerTimeline::Prompt(timeline)
+                    }
+                };
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        match &mut self.timeline {
+            ListenerTimeline::Cycle(timeline) => timeline.stop(),
+            ListenerTimeline::Prompt(timeline) => timeline.stop(),
+        }
+    }
+
+    fn phase(&self) -> TimelinePhase {
+        match &self.timeline {
+            ListenerTimeline::Cycle(timeline) => timeline.phase(),
+            ListenerTimeline::Prompt(timeline) => timeline.phase(),
+        }
+    }
+
+    fn expected_at(&self) -> Option<Instant> {
+        match &self.timeline {
+            ListenerTimeline::Cycle(timeline) => timeline.expected_at(),
+            ListenerTimeline::Prompt(timeline) => timeline.expected_at(),
+        }
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        icon_present: bool,
+        absence_confirmed: bool,
+        detected_at: Option<Instant>,
+    ) -> Vec<ListenerAction> {
+        match &mut self.timeline {
+            ListenerTimeline::Cycle(timeline) => timeline
+                .update_with_detected_at(now, icon_present, absence_confirmed, detected_at)
+                .into_iter()
+                .map(ListenerAction::Cycle)
+                .collect(),
+            ListenerTimeline::Prompt(timeline) => timeline
+                .update_with_detected_at(now, icon_present, absence_confirmed, detected_at)
+                .into_iter()
+                .map(ListenerAction::Prompt)
+                .collect(),
         }
     }
 }
@@ -505,6 +595,7 @@ pub fn save_buff_listener(
     let SaveBuffListenerRequest {
         listener_id,
         name,
+        kind,
         enabled,
         hide_in_overlay,
         mut settings,
@@ -555,7 +646,7 @@ pub fn save_buff_listener(
         let mut inner = state.lock();
         if listener_id.is_none() && inner.config.listeners.len() >= MAX_LISTENERS {
             storage::delete_template(&directory, &summary)?;
-            return Err(format!("最多只能添加 {MAX_LISTENERS} 个监听图标"));
+            return Err(format!("最多只能添加 {MAX_LISTENERS} 个图标监听项"));
         }
         inner.config.target = Some(BuffTarget {
             reference_width: target.reference_width,
@@ -569,6 +660,7 @@ pub fn save_buff_listener(
                 storage::delete_template(&directory, &previous)?;
             }
             listener.name = name;
+            listener.kind = kind;
             listener.enabled = enabled;
             listener.hide_in_overlay = hide_in_overlay;
             listener.settings = settings;
@@ -576,6 +668,7 @@ pub fn save_buff_listener(
             inner.config.listeners.push(BuffListenerConfig {
                 id: id.clone(),
                 name,
+                kind,
                 enabled,
                 hide_in_overlay,
                 template: Some(summary),
@@ -597,6 +690,8 @@ pub fn save_buff_listener(
 pub struct SaveBuffListenerRequest {
     listener_id: Option<String>,
     name: String,
+    #[serde(default)]
+    kind: BuffListenerKind,
     enabled: bool,
     #[serde(default)]
     hide_in_overlay: bool,
@@ -891,21 +986,25 @@ pub fn start_buff_monitor_internal(app: &AppHandle) -> Result<(), String> {
             .listeners
             .iter()
             .filter(|listener| listener.enabled && listener.template.is_some())
-            .map(|listener| (listener.id.clone(), listener.settings.clone()))
+            .map(|listener| {
+                (
+                    listener.id.clone(),
+                    listener.kind,
+                    listener.settings.clone(),
+                )
+            })
             .collect::<Vec<_>>();
         if enabled.is_empty() {
             return Err("请至少启用一个已配置模板的监听项".into());
         }
         inner.monitor_requested = true;
         inner.reconnect_generation = inner.reconnect_generation.wrapping_add(1);
-        for (id, settings) in enabled {
+        for (id, kind, settings) in enabled {
             let runtime = inner
                 .listeners
                 .entry(id)
-                .or_insert_with(|| ListenerRuntime::new(&settings));
-            runtime
-                .timeline
-                .start_waiting_with_grace(settings.cycle_ms, settings.deadline_grace_ms);
+                .or_insert_with(|| ListenerRuntime::new(kind, &settings));
+            runtime.start_waiting(kind, &settings);
             runtime.activity = BuffAssistantActivity::Waiting;
             runtime.expected_at_unix_ms = None;
             runtime.last_error = None;
@@ -954,7 +1053,7 @@ pub fn stop_buff_monitor_internal(app: &AppHandle) {
         inner.activity = BuffAssistantActivity::Stopped;
         inner.last_frame_at = None;
         for runtime in inner.listeners.values_mut() {
-            runtime.timeline.stop();
+            runtime.stop();
             runtime.activity = BuffAssistantActivity::Stopped;
             runtime.expected_at_unix_ms = None;
         }
@@ -1355,22 +1454,30 @@ pub(crate) fn handle_detection_batch(
                 continue;
             };
             runtime.last_confidence = detection.confidence;
-            let next_actions = runtime.timeline.update_with_detected_at(
+            let next_actions = runtime.update(
                 now,
                 detection.present,
                 detection.absence_confirmed,
                 detection.detected_at,
             );
-            runtime.activity = timeline_activity(runtime.timeline.phase());
-            runtime.expected_at_unix_ms = runtime.timeline.expected_at().map(|expected| {
+            runtime.activity = timeline_activity(runtime.phase());
+            runtime.expected_at_unix_ms = runtime.expected_at().map(|expected| {
                 now_millis() + expected.saturating_duration_since(now).as_millis() as i64
             });
             if !next_actions.is_empty() {
                 let listener = &inner.config.listeners[listener_index];
                 let name = listener.name.clone();
                 let sound = listener.settings.sound.clone();
+                let prompt_sound = listener.settings.prompt_sound.clone();
+                let countdown_seconds = listener.settings.cycle_ms / 1_000;
                 for action in next_actions {
-                    actions.push((name.clone(), sound.clone(), action));
+                    actions.push((
+                        name.clone(),
+                        sound.clone(),
+                        prompt_sound.clone(),
+                        countdown_seconds,
+                        action,
+                    ));
                 }
             }
         }
@@ -1388,9 +1495,9 @@ pub(crate) fn handle_detection_batch(
         return;
     }
     emit_state(app, snapshot.as_ref().unwrap());
-    for (listener_name, sound, action) in actions {
+    for (listener_name, sound, prompt_sound, countdown_seconds, action) in actions {
         match action {
-            TimelineAction::Triggered => {
+            ListenerAction::Cycle(TimelineAction::Triggered) => {
                 if sound.trigger_enabled {
                     play_configured_sound(&state, BuffSoundCue::Triggered, &sound);
                 }
@@ -1399,32 +1506,57 @@ pub(crate) fn handle_detection_batch(
                     &format!("{listener_name}：真实触发已确认，已校准倒计时"),
                 );
             }
-            TimelineAction::PrewarnThree => {
+            ListenerAction::Cycle(TimelineAction::PrewarnThree) => {
                 if sound.prewarn_three_enabled {
                     play_configured_sound(&state, BuffSoundCue::PrewarnThree, &sound);
                 }
                 emit_execution_log(app, &format!("{listener_name}：倒计时剩余 3 秒"));
             }
-            TimelineAction::PrewarnTwo => {
+            ListenerAction::Cycle(TimelineAction::PrewarnTwo) => {
                 if sound.prewarn_two_enabled {
                     play_configured_sound(&state, BuffSoundCue::PrewarnTwo, &sound);
                 }
                 emit_execution_log(app, &format!("{listener_name}：倒计时剩余 2 秒"));
             }
-            TimelineAction::PrewarnOne => {
+            ListenerAction::Cycle(TimelineAction::PrewarnOne) => {
                 if sound.prewarn_one_enabled {
                     play_configured_sound(&state, BuffSoundCue::PrewarnOne, &sound);
                 }
                 emit_execution_log(app, &format!("{listener_name}：倒计时剩余 1 秒"));
             }
-            TimelineAction::ConfirmationPending => {
+            ListenerAction::Cycle(TimelineAction::ConfirmationPending) => {
                 emit_execution_log(
                     app,
                     &format!("{listener_name}：倒计时结束，正在宽限期内等待确认"),
                 );
             }
-            TimelineAction::Reset => {
+            ListenerAction::Cycle(TimelineAction::Reset) => {
                 emit_execution_log(app, &format!("{listener_name}：截止点未确认，时间轴已重置"));
+            }
+            ListenerAction::Prompt(PromptTimelineAction::Appeared) => {
+                if prompt_sound.appeared_enabled {
+                    play_configured_prompt_sound(
+                        &state,
+                        BuffSoundCue::PromptAppeared,
+                        &prompt_sound,
+                        &sound,
+                    );
+                }
+                emit_execution_log(
+                    app,
+                    &format!("{listener_name}：提示图标已出现，开始 {countdown_seconds} 秒倒计时"),
+                );
+            }
+            ListenerAction::Prompt(PromptTimelineAction::Finished) => {
+                if prompt_sound.finished_enabled {
+                    play_configured_prompt_sound(
+                        &state,
+                        BuffSoundCue::PromptFinished,
+                        &prompt_sound,
+                        &sound,
+                    );
+                }
+                emit_execution_log(app, &format!("{listener_name}：倒计时结束"));
             }
         }
     }
@@ -1475,7 +1607,7 @@ pub(crate) fn handle_capture_error(app: &AppHandle, purpose: CapturePurpose, err
         inner.last_frame_at = None;
         inner.monitor_requested = false;
         for runtime in inner.listeners.values_mut() {
-            runtime.timeline.stop();
+            runtime.stop();
             runtime.activity = BuffAssistantActivity::Error;
             runtime.expected_at_unix_ms = None;
             runtime.last_error = Some(error.clone());
@@ -1516,13 +1648,17 @@ fn attach_monitor_capture(
                 .listeners
                 .iter()
                 .filter(|listener| listener.enabled && listener.template.is_some())
-                .map(|listener| (listener.id.clone(), listener.settings.clone()))
+                .map(|listener| {
+                    (
+                        listener.id.clone(),
+                        listener.kind,
+                        listener.settings.clone(),
+                    )
+                })
                 .collect::<Vec<_>>();
-            for (id, settings) in enabled {
+            for (id, kind, settings) in enabled {
                 if let Some(runtime) = inner.listeners.get_mut(&id) {
-                    runtime
-                        .timeline
-                        .start_waiting_with_grace(settings.cycle_ms, settings.deadline_grace_ms);
+                    runtime.start_waiting(kind, &settings);
                     runtime.activity = BuffAssistantActivity::Waiting;
                     runtime.expected_at_unix_ms = None;
                 }
@@ -1720,6 +1856,29 @@ fn play_configured_sound(
         .play(cue, resolved, sound.volume, output_device_id);
 }
 
+fn play_configured_prompt_sound(
+    state: &BuffAssistant,
+    cue: BuffSoundCue,
+    prompt_sound: &BuffPromptSoundSettings,
+    sound: &model::BuffSoundSettings,
+) {
+    let source = match cue {
+        BuffSoundCue::PromptAppeared => &prompt_sound.appeared_source,
+        BuffSoundCue::PromptFinished => &prompt_sound.finished_source,
+        _ => return,
+    };
+    let (resolved, output_device_id) = {
+        let inner = state.lock();
+        (
+            resolve_sound_source(&inner, cue, source).unwrap_or(ResolvedSoundSource::Sine),
+            inner.config.settings.audio_output_device_id.clone(),
+        )
+    };
+    state
+        .audio
+        .play(cue, resolved, sound.volume, output_device_id);
+}
+
 fn preload_monitor_sounds(state: &BuffAssistant) {
     let paths = {
         let inner = state.lock();
@@ -1730,22 +1889,53 @@ fn preload_monitor_sounds(state: &BuffAssistant) {
             .filter(|listener| listener.enabled && listener.template.is_some())
             .flat_map(|listener| {
                 let sound = &listener.settings.sound;
-                [
-                    (sound.trigger_enabled, BuffSoundCue::Triggered),
-                    (sound.prewarn_three_enabled, BuffSoundCue::PrewarnThree),
-                    (sound.prewarn_two_enabled, BuffSoundCue::PrewarnTwo),
-                    (sound.prewarn_one_enabled, BuffSoundCue::PrewarnOne),
-                ]
-                .into_iter()
-                .filter_map(|(enabled, cue)| {
-                    enabled
-                        .then(|| resolve_sound_source(&inner, cue, sound.source(cue)).ok())
-                        .flatten()
-                })
-                .filter_map(|source| match source {
-                    ResolvedSoundSource::Wav(path) => Some(path),
-                    ResolvedSoundSource::Sine => None,
-                })
+                let prompt_sound = &listener.settings.prompt_sound;
+                let cues = match listener.kind {
+                    BuffListenerKind::Cycle => vec![
+                        (
+                            sound.trigger_enabled,
+                            BuffSoundCue::Triggered,
+                            &sound.trigger_source,
+                        ),
+                        (
+                            sound.prewarn_three_enabled,
+                            BuffSoundCue::PrewarnThree,
+                            &sound.prewarn_three_source,
+                        ),
+                        (
+                            sound.prewarn_two_enabled,
+                            BuffSoundCue::PrewarnTwo,
+                            &sound.prewarn_two_source,
+                        ),
+                        (
+                            sound.prewarn_one_enabled,
+                            BuffSoundCue::PrewarnOne,
+                            &sound.prewarn_one_source,
+                        ),
+                    ],
+                    BuffListenerKind::Prompt => vec![
+                        (
+                            prompt_sound.appeared_enabled,
+                            BuffSoundCue::PromptAppeared,
+                            &prompt_sound.appeared_source,
+                        ),
+                        (
+                            prompt_sound.finished_enabled,
+                            BuffSoundCue::PromptFinished,
+                            &prompt_sound.finished_source,
+                        ),
+                    ],
+                };
+                cues.into_iter()
+                    .filter_map(|(enabled, cue, source)| {
+                        enabled
+                            .then(|| resolve_sound_source(&inner, cue, source).ok())
+                            .flatten()
+                    })
+                    .filter_map(|source| match source {
+                        ResolvedSoundSource::Wav(path) => Some(path),
+                        ResolvedSoundSource::Sine => None,
+                    })
             })
             .collect::<Vec<_>>()
     };
@@ -1783,23 +1973,36 @@ fn repair_missing_sound_sources(
 ) -> bool {
     let mut repaired = false;
     for listener in &mut config.listeners {
-        for cue in [
-            BuffSoundCue::Triggered,
-            BuffSoundCue::PrewarnThree,
-            BuffSoundCue::PrewarnTwo,
-            BuffSoundCue::PrewarnOne,
-        ] {
-            let valid = match listener.settings.sound.source(cue) {
-                BuffSoundSource::Sine => true,
-                BuffSoundSource::Template { template_id } => templates
-                    .iter()
-                    .any(|template| template.summary.id == *template_id),
-                BuffSoundSource::Custom { asset_id, .. } => {
-                    storage::custom_sound_path(directory, asset_id).is_ok_and(|path| path.is_file())
-                }
+        let cues = match listener.kind {
+            BuffListenerKind::Cycle => vec![
+                BuffSoundCue::Triggered,
+                BuffSoundCue::PrewarnThree,
+                BuffSoundCue::PrewarnTwo,
+                BuffSoundCue::PrewarnOne,
+            ],
+            BuffListenerKind::Prompt => {
+                vec![BuffSoundCue::PromptAppeared, BuffSoundCue::PromptFinished]
+            }
+        };
+        for cue in cues {
+            let source = match cue {
+                BuffSoundCue::PromptAppeared => &listener.settings.prompt_sound.appeared_source,
+                BuffSoundCue::PromptFinished => &listener.settings.prompt_sound.finished_source,
+                _ => listener.settings.sound.source(cue),
             };
+            let valid = sound_source_exists(directory, templates, source);
             if !valid {
-                *listener.settings.sound.source_mut(cue) = BuffSoundSource::Sine;
+                match cue {
+                    BuffSoundCue::PromptAppeared => {
+                        listener.settings.prompt_sound.appeared_source = BuffSoundSource::Sine;
+                    }
+                    BuffSoundCue::PromptFinished => {
+                        listener.settings.prompt_sound.finished_source = BuffSoundSource::Sine;
+                    }
+                    _ => {
+                        *listener.settings.sound.source_mut(cue) = BuffSoundSource::Sine;
+                    }
+                }
                 repaired = true;
                 notices.push(format!(
                     "{}的{}不可用，已恢复为正弦波",
@@ -1812,12 +2015,30 @@ fn repair_missing_sound_sources(
     repaired
 }
 
+fn sound_source_exists(
+    directory: &std::path::Path,
+    templates: &[storage::SoundTemplate],
+    source: &BuffSoundSource,
+) -> bool {
+    match source {
+        BuffSoundSource::Sine => true,
+        BuffSoundSource::Template { template_id } => templates
+            .iter()
+            .any(|template| template.summary.id == *template_id),
+        BuffSoundSource::Custom { asset_id, .. } => {
+            storage::custom_sound_path(directory, asset_id).is_ok_and(|path| path.is_file())
+        }
+    }
+}
+
 fn sound_cue_label(cue: BuffSoundCue) -> &'static str {
     match cue {
         BuffSoundCue::Triggered => "真实触发确认音",
         BuffSoundCue::PrewarnThree => "倒计时 3 秒提示音",
         BuffSoundCue::PrewarnTwo => "倒计时 2 秒提示音",
         BuffSoundCue::PrewarnOne => "倒计时 1 秒提示音",
+        BuffSoundCue::PromptAppeared => "提示图标出现提示音",
+        BuffSoundCue::PromptFinished => "提示图标倒计时结束提示音",
     }
 }
 
@@ -1827,6 +2048,8 @@ fn sound_cue_id(cue: BuffSoundCue) -> &'static str {
         BuffSoundCue::PrewarnThree => "prewarn-three",
         BuffSoundCue::PrewarnTwo => "prewarn-two",
         BuffSoundCue::PrewarnOne => "prewarn-one",
+        BuffSoundCue::PromptAppeared => "prompt-appeared",
+        BuffSoundCue::PromptFinished => "prompt-finished",
     }
 }
 
@@ -1913,7 +2136,7 @@ fn listener_runtime_map(config: &BuffAssistantConfig) -> HashMap<String, Listene
         .map(|listener| {
             (
                 listener.id.clone(),
-                ListenerRuntime::new(&listener.settings),
+                ListenerRuntime::new(listener.kind, &listener.settings),
             )
         })
         .collect()
@@ -1948,20 +2171,25 @@ fn validate_listener_name(
 }
 
 fn reset_listener_timelines(inner: &mut RuntimeData) {
-    let enabled = inner
+    let listeners = inner
         .config
         .listeners
         .iter()
         .filter(|listener| listener.enabled && listener.template.is_some())
-        .map(|listener| listener.id.clone())
-        .collect::<std::collections::HashSet<_>>();
+        .map(|listener| {
+            (
+                listener.id.clone(),
+                (listener.kind, listener.settings.clone()),
+            )
+        })
+        .collect::<HashMap<_, _>>();
     for (id, runtime) in &mut inner.listeners {
-        if enabled.contains(id) {
-            runtime.timeline.reset_waiting();
+        if let Some((kind, settings)) = listeners.get(id) {
+            runtime.start_waiting(*kind, settings);
             runtime.activity = BuffAssistantActivity::Waiting;
             runtime.expected_at_unix_ms = None;
         } else {
-            runtime.timeline.stop();
+            runtime.stop();
             runtime.activity = BuffAssistantActivity::Stopped;
             runtime.expected_at_unix_ms = None;
         }
@@ -2537,10 +2765,11 @@ mod tests {
     use super::model::BuffTemplateSummary;
 
     use super::{
-        BuffAssistantConfig, BuffListenerConfig, BuffListenerSettings, BuffTarget,
-        DEFAULT_OVERLAY_HEIGHT, NormalizedRect, OverlayWindowCache, clear_capture_target,
-        configured_overlay_height, crop_saved_template, crop_template_from_preview, listener_runs,
-        listener_shows_in_overlay, overlay_height_for_rows, persist_capture_target, storage,
+        BuffAssistantConfig, BuffListenerConfig, BuffListenerKind, BuffListenerSettings,
+        BuffTarget, DEFAULT_OVERLAY_HEIGHT, NormalizedRect, OverlayWindowCache,
+        clear_capture_target, configured_overlay_height, crop_saved_template,
+        crop_template_from_preview, listener_runs, listener_shows_in_overlay,
+        overlay_height_for_rows, persist_capture_target, storage,
     };
 
     use std::{
@@ -2600,6 +2829,7 @@ mod tests {
         config.listeners.push(BuffListenerConfig {
             id: "listener-1".into(),
             name: "金周天".into(),
+            kind: BuffListenerKind::Cycle,
             enabled: true,
             hide_in_overlay: false,
             template: None,
@@ -2647,6 +2877,7 @@ mod tests {
             |enabled: bool, configured: bool, hide_in_overlay: bool| BuffListenerConfig {
                 id: "listener-1".into(),
                 name: "测试".into(),
+                kind: BuffListenerKind::Cycle,
                 enabled,
                 hide_in_overlay,
                 template: configured.then(|| BuffTemplateSummary {

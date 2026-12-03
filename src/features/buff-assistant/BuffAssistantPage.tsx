@@ -1,5 +1,6 @@
 import {
   Activity,
+  BellRing,
   CheckCircle2,
   ChevronDown,
   Clock3,
@@ -55,6 +56,7 @@ import type {
   BuffAudioOutputDevice,
   BuffGlobalSettings,
   BuffListenerConfig,
+  BuffListenerKind,
   BuffListenerSettings,
   BuffOverlayPreviewMode,
   BuffSoundCue,
@@ -102,6 +104,32 @@ const defaultListenerSettings: BuffListenerSettings = {
     prewarnTwoSource: { type: 'template', templateId: 'template-1' },
     prewarnOneSource: { type: 'template', templateId: 'template-1' },
     volume: 0.45
+  },
+  promptSound: {
+    appearedEnabled: true,
+    finishedEnabled: true,
+    appearedSource: { type: 'template', templateId: 'template-1' },
+    finishedSource: { type: 'template', templateId: 'template-1' }
+  }
+}
+const defaultPromptListenerSettings: BuffListenerSettings = {
+  ...defaultListenerSettings,
+  cycleMs: 60_000,
+  deadlineGraceMs: 0,
+  matchMode: 'brightText',
+  threshold: 0.84,
+  sound: {
+    ...defaultListenerSettings.sound,
+    triggerEnabled: false,
+    prewarnThreeEnabled: false,
+    prewarnTwoEnabled: false,
+    prewarnOneEnabled: false
+  },
+  promptSound: {
+    appearedEnabled: true,
+    finishedEnabled: true,
+    appearedSource: { type: 'template', templateId: 'template-1' },
+    finishedSource: { type: 'template', templateId: 'template-1' }
   }
 }
 
@@ -158,6 +186,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
   const [testingAudioOutput, setTestingAudioOutput] = useState(false)
   const [listenerDialogOpen, setListenerDialogOpen] = useState(false)
   const [editingListenerId, setEditingListenerId] = useState<string | null>(null)
+  const [listenerKind, setListenerKind] = useState<BuffListenerKind>('cycle')
   const [listenerName, setListenerName] = useState('')
   const [listenerEnabled, setListenerEnabled] = useState(true)
   const [listenerHiddenInOverlay, setListenerHiddenInOverlay] = useState(false)
@@ -204,13 +233,22 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     try {
       const asset = await window.api.importBuffAssistantSound(cue)
       if (!asset) return
-      setListenerSettings((current) => ({
-        ...current,
-        sound: {
-          ...current.sound,
-          [field]: { type: 'custom', assetId: asset.assetId, fileName: asset.fileName }
-        }
-      }))
+      const source = {
+        type: 'custom' as const,
+        assetId: asset.assetId,
+        fileName: asset.fileName
+      }
+      setListenerSettings((current) =>
+        field === 'appearedSource' || field === 'finishedSource'
+          ? {
+              ...current,
+              promptSound: { ...current.promptSound, [field]: source }
+            }
+          : {
+              ...current,
+              sound: { ...current.sound, [field]: source }
+            }
+      )
     } catch (reason) {
       setSoundError(toMessage(reason))
     } finally {
@@ -325,11 +363,12 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     state.config.searchRegion &&
     state.config.listeners.some((listener) => listener.enabled && listener.template)
   )
+  const listenerTypeLabel = listenerKindLabel(listenerKind)
   const enabledListenerCount = state.config.listeners.filter((listener) => listener.enabled).length
   const monitoringStatus = state.isMonitoring
     ? { label: '监控中', detail: `${enabledListenerCount} 个监听项运行中`, tone: 'active' }
     : state.activity === 'testing'
-      ? { label: '测试中', detail: '正在校验监听图标', tone: 'testing' }
+      ? { label: '测试中', detail: '正在校验图标模板', tone: 'testing' }
       : overlayEditing
         ? { label: '调整浮窗', detail: '拖动并保存悬浮窗位置', tone: 'editing' }
         : canStart
@@ -382,13 +421,14 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     setMaskHistory(createMaskHistory())
   }
 
-  function openAddListener(): void {
+  function openAddListener(kind: BuffListenerKind): void {
     listenerTemplateRequestRef.current += 1
     setEditingListenerId(null)
-    setListenerName(`监听图标 ${state.config.listeners.length + 1}`)
+    setListenerKind(kind)
+    setListenerName(`${listenerKindLabel(kind)} ${state.config.listeners.length + 1}`)
     setListenerEnabled(true)
     setListenerHiddenInOverlay(false)
-    setListenerSettings(defaultListenerSettings)
+    setListenerSettings(kind === 'prompt' ? defaultPromptListenerSettings : defaultListenerSettings)
     setTemplateCrop(null)
     setSavedTemplateSource(null)
     setUsingSavedTemplate(false)
@@ -403,6 +443,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     const requestId = listenerTemplateRequestRef.current + 1
     listenerTemplateRequestRef.current = requestId
     setEditingListenerId(listener.id)
+    setListenerKind(listener.kind)
     setListenerName(listener.name)
     setListenerEnabled(listener.enabled)
     setListenerHiddenInOverlay(listener.hideInOverlay)
@@ -465,6 +506,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
       } else if (templateCrop && searchRegion) {
         await saveListener(
           editingListenerId,
+          listenerKind,
           name,
           listenerEnabled,
           listenerHiddenInOverlay,
@@ -482,7 +524,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
           listenerSettings
         )
       } else {
-        setListenerError('请先从预览中框选监听图标')
+        setListenerError('请先从预览中框选图标')
         return
       }
       setListenerDialogOpen(false)
@@ -1198,24 +1240,41 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                   <p>已添加 {state.config.listeners.length}/8 个，启用项会同时监听。</p>
                 </div>
               </div>
-              <Button
-                className="buff-add-listener-button"
-                disabled={
-                  busy ||
-                  configurationLocked ||
-                  !templateSource ||
-                  state.config.listeners.length >= 8
-                }
-                size="sm"
-                onClick={openAddListener}
-              >
-                <Plus aria-hidden="true" />
-                添加监听图标
-              </Button>
+              <div className="buff-listener-add-actions">
+                <Button
+                  className="buff-add-listener-button buff-add-prompt-button"
+                  disabled={
+                    busy ||
+                    configurationLocked ||
+                    !templateSource ||
+                    state.config.listeners.length >= 8
+                  }
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openAddListener('prompt')}
+                >
+                  <BellRing aria-hidden="true" />
+                  添加提示图标
+                </Button>
+                <Button
+                  className="buff-add-listener-button"
+                  disabled={
+                    busy ||
+                    configurationLocked ||
+                    !templateSource ||
+                    state.config.listeners.length >= 8
+                  }
+                  size="sm"
+                  onClick={() => openAddListener('cycle')}
+                >
+                  <Plus aria-hidden="true" />
+                  添加监听图标
+                </Button>
+              </div>
             </header>
             {state.config.listeners.length === 0 ? (
               <div className="buff-listener-empty">
-                捕获预览并框选共享搜索区域后，即可添加第一个监听图标。
+                捕获预览并框选共享搜索区域后，即可添加第一个图标监听项。
               </div>
             ) : (
               <div className="buff-listener-list">
@@ -1267,7 +1326,11 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                             />
                             <span>{listener.name}</span>
                           </label>
-                          <span>{listener.template ? '模板已配置' : '需要重新裁剪模板'}</span>
+                          <span>
+                            {listener.template
+                              ? `${listenerKindLabel(listener.kind)}模板已配置`
+                              : '需要重新裁剪模板'}
+                          </span>
                         </div>
                         <span className="buff-runtime-badge" data-activity={activity}>
                           {runtimeActivityLabel(activity)}
@@ -1283,7 +1346,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                           <strong>{Math.round(listener.settings.threshold * 100)}%</strong>
                         </div>
                         <div>
-                          <span>监听周期</span>
+                          <span>{listener.kind === 'prompt' ? '倒计时' : '监听周期'}</span>
                           <strong>{Math.round(listener.settings.cycleMs / 1000)}s</strong>
                         </div>
                       </div>
@@ -1405,9 +1468,11 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
         <Dialog open={listenerDialogOpen} onOpenChange={setListenerDialogOpen}>
           <DialogContent className="max-h-[calc(100vh-48px)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-[1000px]">
             <DialogHeader className="border-b border-border px-5 py-4 pr-14">
-              <DialogTitle>{editingListenerId ? '编辑监听图标' : '添加监听图标'}</DialogTitle>
+              <DialogTitle>
+                {editingListenerId ? `编辑${listenerTypeLabel}` : `添加${listenerTypeLabel}`}
+              </DialogTitle>
               <DialogDescription>
-                名称、模板、识别参数、周期和提示音均仅作用于当前项。
+                名称、模板、识别参数、计时和提示音均仅作用于当前项。
               </DialogDescription>
             </DialogHeader>
             <div className="buff-listener-dialog">
@@ -1454,7 +1519,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                   {usingSavedTemplate && templateSource ? (
                     <Button type="button" variant="outline" onClick={startListenerRecrop}>
                       <ImagePlus aria-hidden="true" />
-                      从当前 Buff 区域刷新监听图标
+                      从当前 Buff 区域刷新{listenerTypeLabel}
                     </Button>
                   ) : null}
                   <div className="buff-wizard-step__title">
@@ -1464,15 +1529,15 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                       <p>
                         {usingSavedTemplate
                           ? editingFromSharedSource
-                            ? '当前正在使用最新 Buff 区域，可重新框选并保存为新的监听图标。'
-                            : '当前显示已保存的监听图标；如需更新，请点击下方刷新按钮。'
+                            ? `当前正在使用最新 Buff 区域，可重新框选并保存为新的${listenerTypeLabel}。`
+                            : `当前显示已保存的${listenerTypeLabel}；如需更新，请点击下方刷新按钮。`
                           : '只框选当前图标，不要包含相邻 Buff.'}
                       </p>
                     </div>
                   </div>
                   <RegionSelector
                     imageUrl={listenerEditorSource}
-                    label={listenerName || '监听图标'}
+                    label={listenerName || listenerTypeLabel}
                     upscaleSmallImage={usingSavedTemplate && !editingFromSharedSource}
                     value={templateCrop}
                     onChange={handleTemplateCropChange}
@@ -1491,6 +1556,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                 </div>
               ) : null}
               <ListenerSettingsEditor
+                kind={listenerKind}
                 settings={listenerSettings}
                 soundError={soundError}
                 soundTemplates={soundTemplates}
@@ -1515,7 +1581,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                 onClick={() => void handleSaveListener()}
               >
                 <Save aria-hidden="true" />
-                保存监听项
+                保存{listenerTypeLabel}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1536,11 +1602,11 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
 
         {listenerEditorSource ? (
           <RegionEditorDialog
-            description="框内拖动可整体移动，拖动四边或四角可贴合监听图标主体。"
+            description={`框内拖动可整体移动，拖动四边或四角可贴合${listenerTypeLabel}主体。`}
             imageUrl={listenerEditorSource}
-            label={listenerName || '监听图标'}
+            label={listenerName || listenerTypeLabel}
             open={templateCropEditorOpen}
-            title="精调监听图标主体"
+            title={`精调${listenerTypeLabel}主体`}
             value={templateCrop}
             warning={
               maskHistory.present.length > 0 || maskHistory.baseMaskDataUrl
@@ -1568,6 +1634,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
 }
 
 type ListenerSettingsEditorProps = {
+  kind: BuffListenerKind
   settings: BuffListenerSettings
   soundTemplates: BuffSoundTemplateSummary[]
   uploadingCue: BuffSoundCue | null
@@ -1579,6 +1646,7 @@ type ListenerSettingsEditorProps = {
 }
 
 function ListenerSettingsEditor({
+  kind,
   settings,
   soundTemplates,
   uploadingCue,
@@ -1590,6 +1658,11 @@ function ListenerSettingsEditor({
 }: ListenerSettingsEditorProps) {
   const setSound = (patch: Partial<BuffListenerSettings['sound']>) =>
     onChange({ ...settings, sound: { ...settings.sound, ...patch } })
+  const setPromptSound = (patch: Partial<BuffListenerSettings['promptSound']>) =>
+    onChange({
+      ...settings,
+      promptSound: { ...settings.promptSound, ...patch }
+    })
   const setMatchMode = (matchMode: BuffListenerSettings['matchMode']) => {
     const threshold =
       matchMode === 'brightText' && settings.threshold === 0.95
@@ -1604,11 +1677,11 @@ function ListenerSettingsEditor({
     <div className="buff-listener-settings">
       <div className="buff-settings-grid">
         <label>
-          <span>周期（秒）</span>
+          <span>{kind === 'prompt' ? '倒计时（秒）' : '周期（秒）'}</span>
           <Input
             max={120}
             min={5}
-            step={0.01}
+            step={kind === 'prompt' ? 1 : 0.01}
             type="number"
             value={settings.cycleMs / 1000}
             onChange={(event) =>
@@ -1616,25 +1689,27 @@ function ListenerSettingsEditor({
             }
           />
         </label>
-        <div className="buff-settings-field">
-          <label htmlFor="listener-deadline-grace-ms">
-            <span className="buff-setting-label">
-              触发宽限期
-              <SettingTooltip label="查看触发宽限期说明" content="单位：毫秒，建议值 1500" />
-            </span>
-          </label>
-          <Input
-            id="listener-deadline-grace-ms"
-            max={2000}
-            min={0}
-            step={50}
-            type="number"
-            value={settings.deadlineGraceMs}
-            onChange={(event) =>
-              onChange({ ...settings, deadlineGraceMs: Number(event.target.value) })
-            }
-          />
-        </div>
+        {kind === 'cycle' ? (
+          <div className="buff-settings-field">
+            <label htmlFor="listener-deadline-grace-ms">
+              <span className="buff-setting-label">
+                触发宽限期
+                <SettingTooltip label="查看触发宽限期说明" content="单位：毫秒，建议值 1500" />
+              </span>
+            </label>
+            <Input
+              id="listener-deadline-grace-ms"
+              max={2000}
+              min={0}
+              step={50}
+              type="number"
+              value={settings.deadlineGraceMs}
+              onChange={(event) =>
+                onChange({ ...settings, deadlineGraceMs: Number(event.target.value) })
+              }
+            />
+          </div>
+        ) : null}
         <div className="buff-settings-field">
           <label htmlFor="listener-match-mode">
             <span className="buff-setting-label">
@@ -1692,54 +1767,85 @@ function ListenerSettingsEditor({
         </label>
       </div>
       <div className="buff-sound-options">
-        <SoundRow
-          checked={settings.sound.triggerEnabled}
-          cue="triggered"
-          label="真实触发确认音"
-          source={settings.sound.triggerSource}
-          templates={soundTemplates}
-          uploading={uploadingCue === 'triggered'}
-          onChange={(checked) => setSound({ triggerEnabled: checked })}
-          onSourceChange={(source) => setSound({ triggerSource: source })}
-          onTest={() => onPreviewSound('triggered', settings.sound.triggerSource)}
-          onUpload={() => onUploadSound('triggered', 'triggerSource')}
-        />
-        <SoundRow
-          checked={settings.sound.prewarnThreeEnabled}
-          cue="prewarnThree"
-          label="倒计时 3 秒提示音"
-          source={settings.sound.prewarnThreeSource}
-          templates={soundTemplates}
-          uploading={uploadingCue === 'prewarnThree'}
-          onChange={(checked) => setSound({ prewarnThreeEnabled: checked })}
-          onSourceChange={(source) => setSound({ prewarnThreeSource: source })}
-          onTest={() => onPreviewSound('prewarnThree', settings.sound.prewarnThreeSource)}
-          onUpload={() => onUploadSound('prewarnThree', 'prewarnThreeSource')}
-        />
-        <SoundRow
-          checked={settings.sound.prewarnTwoEnabled}
-          cue="prewarnTwo"
-          label="倒计时 2 秒提示音"
-          source={settings.sound.prewarnTwoSource}
-          templates={soundTemplates}
-          uploading={uploadingCue === 'prewarnTwo'}
-          onChange={(checked) => setSound({ prewarnTwoEnabled: checked })}
-          onSourceChange={(source) => setSound({ prewarnTwoSource: source })}
-          onTest={() => onPreviewSound('prewarnTwo', settings.sound.prewarnTwoSource)}
-          onUpload={() => onUploadSound('prewarnTwo', 'prewarnTwoSource')}
-        />
-        <SoundRow
-          checked={settings.sound.prewarnOneEnabled}
-          cue="prewarnOne"
-          label="倒计时 1 秒提示音"
-          source={settings.sound.prewarnOneSource}
-          templates={soundTemplates}
-          uploading={uploadingCue === 'prewarnOne'}
-          onChange={(checked) => setSound({ prewarnOneEnabled: checked })}
-          onSourceChange={(source) => setSound({ prewarnOneSource: source })}
-          onTest={() => onPreviewSound('prewarnOne', settings.sound.prewarnOneSource)}
-          onUpload={() => onUploadSound('prewarnOne', 'prewarnOneSource')}
-        />
+        {kind === 'prompt' ? (
+          <>
+            <SoundRow
+              checked={settings.promptSound.appearedEnabled}
+              cue="promptAppeared"
+              label="出现提示音"
+              source={settings.promptSound.appearedSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'promptAppeared'}
+              onChange={(checked) => setPromptSound({ appearedEnabled: checked })}
+              onSourceChange={(source) => setPromptSound({ appearedSource: source })}
+              onTest={() => onPreviewSound('promptAppeared', settings.promptSound.appearedSource)}
+              onUpload={() => onUploadSound('promptAppeared', 'appearedSource')}
+            />
+            <SoundRow
+              checked={settings.promptSound.finishedEnabled}
+              cue="promptFinished"
+              label="倒计时结束提示音"
+              source={settings.promptSound.finishedSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'promptFinished'}
+              onChange={(checked) => setPromptSound({ finishedEnabled: checked })}
+              onSourceChange={(source) => setPromptSound({ finishedSource: source })}
+              onTest={() => onPreviewSound('promptFinished', settings.promptSound.finishedSource)}
+              onUpload={() => onUploadSound('promptFinished', 'finishedSource')}
+            />
+          </>
+        ) : (
+          <>
+            <SoundRow
+              checked={settings.sound.triggerEnabled}
+              cue="triggered"
+              label="真实触发确认音"
+              source={settings.sound.triggerSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'triggered'}
+              onChange={(checked) => setSound({ triggerEnabled: checked })}
+              onSourceChange={(source) => setSound({ triggerSource: source })}
+              onTest={() => onPreviewSound('triggered', settings.sound.triggerSource)}
+              onUpload={() => onUploadSound('triggered', 'triggerSource')}
+            />
+            <SoundRow
+              checked={settings.sound.prewarnThreeEnabled}
+              cue="prewarnThree"
+              label="倒计时 3 秒提示音"
+              source={settings.sound.prewarnThreeSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'prewarnThree'}
+              onChange={(checked) => setSound({ prewarnThreeEnabled: checked })}
+              onSourceChange={(source) => setSound({ prewarnThreeSource: source })}
+              onTest={() => onPreviewSound('prewarnThree', settings.sound.prewarnThreeSource)}
+              onUpload={() => onUploadSound('prewarnThree', 'prewarnThreeSource')}
+            />
+            <SoundRow
+              checked={settings.sound.prewarnTwoEnabled}
+              cue="prewarnTwo"
+              label="倒计时 2 秒提示音"
+              source={settings.sound.prewarnTwoSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'prewarnTwo'}
+              onChange={(checked) => setSound({ prewarnTwoEnabled: checked })}
+              onSourceChange={(source) => setSound({ prewarnTwoSource: source })}
+              onTest={() => onPreviewSound('prewarnTwo', settings.sound.prewarnTwoSource)}
+              onUpload={() => onUploadSound('prewarnTwo', 'prewarnTwoSource')}
+            />
+            <SoundRow
+              checked={settings.sound.prewarnOneEnabled}
+              cue="prewarnOne"
+              label="倒计时 1 秒提示音"
+              source={settings.sound.prewarnOneSource}
+              templates={soundTemplates}
+              uploading={uploadingCue === 'prewarnOne'}
+              onChange={(checked) => setSound({ prewarnOneEnabled: checked })}
+              onSourceChange={(source) => setSound({ prewarnOneSource: source })}
+              onTest={() => onPreviewSound('prewarnOne', settings.sound.prewarnOneSource)}
+              onUpload={() => onUploadSound('prewarnOne', 'prewarnOneSource')}
+            />
+          </>
+        )}
         <label className="buff-volume-row">
           <Volume2 aria-hidden="true" />
           <span>提示音量</span>
@@ -1780,6 +1886,10 @@ function runtimeActivityLabel(activity: string): string {
   return labels[activity] ?? activity
 }
 
+function listenerKindLabel(kind: BuffListenerKind): string {
+  return kind === 'prompt' ? '提示图标' : '监听图标'
+}
+
 function logTone(message: string): 'default' | 'warning' | 'error' | 'success' {
   const normalized = message.toLowerCase()
   if (/失败|错误|异常|error|failed/.test(normalized)) return 'error'
@@ -1813,7 +1923,12 @@ function SettingTooltip({ label, content }: SettingTooltipProps) {
 }
 
 type SoundSourceField =
-  'triggerSource' | 'prewarnThreeSource' | 'prewarnTwoSource' | 'prewarnOneSource'
+  | 'triggerSource'
+  | 'prewarnThreeSource'
+  | 'prewarnTwoSource'
+  | 'prewarnOneSource'
+  | 'appearedSource'
+  | 'finishedSource'
 
 type SoundRowProps = {
   checked: boolean

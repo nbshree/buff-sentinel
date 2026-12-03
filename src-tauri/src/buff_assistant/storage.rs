@@ -196,6 +196,8 @@ pub fn template_sound_path(
         BuffSoundCue::PrewarnThree => &template.files.prewarn_three,
         BuffSoundCue::PrewarnTwo => &template.files.prewarn_two,
         BuffSoundCue::PrewarnOne => &template.files.prewarn_one,
+        BuffSoundCue::PromptAppeared => &template.files.triggered,
+        BuffSoundCue::PromptFinished => &template.files.prewarn_one,
     };
     Some(template.directory.join(file_name))
 }
@@ -339,13 +341,19 @@ pub fn cleanup_unused_sound_assets(directory: &Path, config: &BuffAssistantConfi
 fn sound_sources(config: &BuffAssistantConfig) -> impl Iterator<Item = &BuffSoundSource> {
     config.listeners.iter().flat_map(|listener| {
         let sound = &listener.settings.sound;
-        [
-            &sound.trigger_source,
-            &sound.prewarn_three_source,
-            &sound.prewarn_two_source,
-            &sound.prewarn_one_source,
-        ]
-        .into_iter()
+        let prompt_sound = &listener.settings.prompt_sound;
+        let sources = match listener.kind {
+            super::model::BuffListenerKind::Cycle => vec![
+                &sound.trigger_source,
+                &sound.prewarn_three_source,
+                &sound.prewarn_two_source,
+                &sound.prewarn_one_source,
+            ],
+            super::model::BuffListenerKind::Prompt => {
+                vec![&prompt_sound.appeared_source, &prompt_sound.finished_source]
+            }
+        };
+        sources.into_iter()
     })
 }
 
@@ -476,6 +484,8 @@ mod tests {
             BuffSoundCue::PrewarnThree,
             BuffSoundCue::PrewarnTwo,
             BuffSoundCue::PrewarnOne,
+            BuffSoundCue::PromptAppeared,
+            BuffSoundCue::PromptFinished,
         ] {
             let path = template_sound_path(&templates, "template-1", cue).unwrap();
             audio::validate_wav_file(&path).unwrap();
@@ -549,6 +559,7 @@ mod tests {
             .push(crate::buff_assistant::model::BuffListenerConfig {
                 id: "listener-1".into(),
                 name: "测试".into(),
+                kind: crate::buff_assistant::model::BuffListenerKind::Cycle,
                 enabled: true,
                 hide_in_overlay: false,
                 template: None,
@@ -562,6 +573,46 @@ mod tests {
         assert!(path.is_file());
 
         config.listeners[0].settings.sound.trigger_source = BuffSoundSource::Sine;
+        cleanup_unused_sound_assets(&directory, &config);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn prompt_custom_sound_is_kept_until_both_prompt_sources_no_longer_use_it() {
+        let directory = std::env::temp_dir().join(format!(
+            "buff-sentinel-prompt-sound-storage-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("buff-sounds")
+            .join("template-1")
+            .join("triggered.wav");
+        let asset = import_sound_asset(&directory, &source, "prompt-finished-test").unwrap();
+        let path = custom_sound_path(&directory, &asset.asset_id).unwrap();
+        let mut config = BuffAssistantConfig::default();
+        config
+            .listeners
+            .push(crate::buff_assistant::model::BuffListenerConfig {
+                id: "prompt-1".into(),
+                name: "提示".into(),
+                kind: crate::buff_assistant::model::BuffListenerKind::Prompt,
+                enabled: true,
+                hide_in_overlay: false,
+                template: None,
+                settings: crate::buff_assistant::model::BuffListenerSettings::default(),
+            });
+        config.listeners[0].settings.prompt_sound.finished_source = BuffSoundSource::Custom {
+            asset_id: asset.asset_id,
+            file_name: asset.file_name,
+        };
+
+        cleanup_unused_sound_assets(&directory, &config);
+        assert!(path.is_file());
+
+        config.listeners[0].settings.prompt_sound.finished_source = BuffSoundSource::Sine;
         cleanup_unused_sound_assets(&directory, &config);
         assert!(!path.exists());
         let _ = fs::remove_dir_all(directory);
@@ -668,26 +719,35 @@ mod tests {
     }
 
     #[test]
-    fn version_ten_multi_listener_config_keeps_listeners_and_defaults_audio_output() {
+    fn version_eleven_config_defaults_listener_kind_and_prompt_sound() {
         let directory = std::env::temp_dir().join(format!(
-            "buff-sentinel-v10-config-migration-{}",
+            "buff-sentinel-v11-config-migration-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let mut config = BuffAssistantConfig::default();
-        config.schema_version = 10;
+        config.schema_version = 11;
         config
             .listeners
             .push(crate::buff_assistant::model::BuffListenerConfig {
                 id: "existing-listener".into(),
                 name: "已有监听项".into(),
+                kind: crate::buff_assistant::model::BuffListenerKind::Cycle,
                 enabled: true,
                 hide_in_overlay: false,
                 template: None,
                 settings: crate::buff_assistant::model::BuffListenerSettings::default(),
             });
         let mut value = serde_json::to_value(config).unwrap();
+        value["listeners"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("kind");
+        value["listeners"][0]["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("promptSound");
         value["settings"]
             .as_object_mut()
             .unwrap()
@@ -703,6 +763,12 @@ mod tests {
         assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(config.listeners.len(), 1);
         assert_eq!(config.listeners[0].id, "existing-listener");
+        assert_eq!(
+            config.listeners[0].kind,
+            crate::buff_assistant::model::BuffListenerKind::Cycle
+        );
+        assert!(config.listeners[0].settings.prompt_sound.appeared_enabled);
+        assert!(config.listeners[0].settings.prompt_sound.finished_enabled);
         assert_eq!(config.settings.audio_output_device_id, None);
         assert!(notices.iter().any(|notice| notice.contains("已迁移")));
         let _ = fs::remove_dir_all(directory);

@@ -7,7 +7,7 @@ import type { BuffAssistantState, BuffSentinelAPI } from '@/lib/buff-sentinel-ap
 export function createBuffSentinelApi(buffStateOverride?: BuffAssistantState) {
   const buffState: BuffAssistantState = buffStateOverride ?? {
     config: {
-      schemaVersion: 11,
+      schemaVersion: 12,
       target: null,
       searchRegion: null,
       listeners: [],

@@ -21,6 +21,12 @@ pub enum TimelineAction {
     Reset,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptTimelineAction {
+    Appeared,
+    Finished,
+}
+
 pub struct BuffTimeline {
     phase: TimelinePhase,
     cycle: Duration,
@@ -31,6 +37,101 @@ pub struct BuffTimeline {
     sent_three: bool,
     sent_two: bool,
     sent_one: bool,
+}
+
+pub struct BuffPromptTimeline {
+    phase: TimelinePhase,
+    countdown: Duration,
+    expected_at: Option<Instant>,
+    armed: bool,
+    waiting_for_disappearance: bool,
+}
+
+impl BuffPromptTimeline {
+    pub fn new(countdown_ms: u64) -> Self {
+        Self {
+            phase: TimelinePhase::Stopped,
+            countdown: Duration::from_millis(countdown_ms),
+            expected_at: None,
+            armed: false,
+            waiting_for_disappearance: false,
+        }
+    }
+
+    pub fn start_waiting(&mut self, countdown_ms: u64) {
+        self.countdown = Duration::from_millis(countdown_ms);
+        self.phase = TimelinePhase::Waiting;
+        self.expected_at = None;
+        self.armed = false;
+        self.waiting_for_disappearance = false;
+    }
+
+    pub fn stop(&mut self) {
+        self.phase = TimelinePhase::Stopped;
+        self.expected_at = None;
+        self.armed = false;
+        self.waiting_for_disappearance = false;
+    }
+
+    pub const fn phase(&self) -> TimelinePhase {
+        self.phase
+    }
+
+    pub const fn expected_at(&self) -> Option<Instant> {
+        self.expected_at
+    }
+
+    #[cfg(test)]
+    pub fn update(&mut self, now: Instant, icon_present: bool) -> Vec<PromptTimelineAction> {
+        self.update_with_detected_at(now, icon_present, !icon_present, None)
+    }
+
+    pub fn update_with_detected_at(
+        &mut self,
+        now: Instant,
+        icon_present: bool,
+        absence_confirmed: bool,
+        detected_at: Option<Instant>,
+    ) -> Vec<PromptTimelineAction> {
+        match self.phase {
+            TimelinePhase::Stopped => Vec::new(),
+            TimelinePhase::Waiting => {
+                if self.waiting_for_disappearance {
+                    if absence_confirmed {
+                        self.armed = true;
+                        self.waiting_for_disappearance = false;
+                    }
+                    return Vec::new();
+                }
+                if !self.armed {
+                    self.armed = absence_confirmed;
+                    return Vec::new();
+                }
+                if !icon_present {
+                    return Vec::new();
+                }
+                let appeared_at = valid_detection_time(now, detected_at);
+                self.phase = TimelinePhase::Tracking;
+                self.expected_at = appeared_at.checked_add(self.countdown);
+                vec![PromptTimelineAction::Appeared]
+            }
+            TimelinePhase::Tracking => {
+                if self
+                    .expected_at
+                    .is_some_and(|expected_at| now >= expected_at)
+                {
+                    self.expected_at = None;
+                    self.phase = TimelinePhase::Waiting;
+                    self.armed = absence_confirmed;
+                    self.waiting_for_disappearance = !absence_confirmed;
+                    vec![PromptTimelineAction::Finished]
+                } else {
+                    Vec::new()
+                }
+            }
+            TimelinePhase::Prewarning | TimelinePhase::Confirming => Vec::new(),
+        }
+    }
 }
 
 impl BuffTimeline {
@@ -580,5 +681,115 @@ mod tests {
                 trigger.checked_add(Duration::from_secs(20))
             );
         }
+    }
+
+    #[test]
+    fn prompt_waits_for_absence_before_starting_from_the_first_match_frame() {
+        let start = Instant::now();
+        let appeared = start + Duration::from_secs(2);
+        let mut timeline = BuffPromptTimeline::new(10_000);
+        timeline.start_waiting(10_000);
+
+        assert!(
+            timeline
+                .update_with_detected_at(start, true, false, Some(start))
+                .is_empty()
+        );
+        assert!(
+            timeline
+                .update_with_detected_at(start + Duration::from_secs(1), false, true, None)
+                .is_empty()
+        );
+        assert_eq!(
+            timeline.update_with_detected_at(
+                appeared + Duration::from_millis(166),
+                true,
+                false,
+                Some(appeared),
+            ),
+            [PromptTimelineAction::Appeared]
+        );
+        assert_eq!(
+            timeline.expected_at(),
+            appeared.checked_add(Duration::from_secs(10))
+        );
+    }
+
+    #[test]
+    fn prompt_keeps_the_fixed_deadline_when_the_icon_disappears() {
+        let appeared = Instant::now();
+        let mut timeline = BuffPromptTimeline::new(10_000);
+        timeline.start_waiting(10_000);
+        timeline.update(appeared, false);
+        timeline.update_with_detected_at(appeared, true, false, Some(appeared));
+
+        assert!(
+            timeline
+                .update_with_detected_at(appeared + Duration::from_secs(5), false, true, None,)
+                .is_empty()
+        );
+        assert_eq!(
+            timeline.update(appeared + Duration::from_secs(10), false),
+            [PromptTimelineAction::Finished]
+        );
+        assert_eq!(timeline.phase(), TimelinePhase::Waiting);
+        assert!(timeline.expected_at().is_none());
+    }
+
+    #[test]
+    fn prompt_finishes_once_and_waits_for_a_present_icon_to_disappear() {
+        let appeared = Instant::now();
+        let mut timeline = BuffPromptTimeline::new(5_000);
+        timeline.start_waiting(5_000);
+        timeline.update(appeared, false);
+        timeline.update_with_detected_at(appeared, true, false, Some(appeared));
+        let expected = appeared + Duration::from_secs(5);
+
+        assert_eq!(
+            timeline.update(expected, true),
+            [PromptTimelineAction::Finished]
+        );
+        assert!(
+            timeline
+                .update(expected + Duration::from_secs(1), true)
+                .is_empty()
+        );
+        assert!(
+            timeline
+                .update(expected + Duration::from_secs(2), false)
+                .is_empty()
+        );
+        assert_eq!(
+            timeline.update_with_detected_at(
+                expected + Duration::from_secs(3),
+                true,
+                false,
+                Some(expected + Duration::from_secs(3)),
+            ),
+            [PromptTimelineAction::Appeared]
+        );
+    }
+
+    #[test]
+    fn prompt_reappearance_during_countdown_does_not_restart_the_timer() {
+        let appeared = Instant::now();
+        let mut timeline = BuffPromptTimeline::new(10_000);
+        timeline.start_waiting(10_000);
+        timeline.update(appeared, false);
+        timeline.update_with_detected_at(appeared, true, false, Some(appeared));
+        let expected = appeared + Duration::from_secs(10);
+
+        timeline.update_with_detected_at(appeared + Duration::from_secs(3), false, true, None);
+        assert!(
+            timeline
+                .update_with_detected_at(
+                    appeared + Duration::from_secs(4),
+                    true,
+                    false,
+                    Some(appeared + Duration::from_secs(4)),
+                )
+                .is_empty()
+        );
+        assert_eq!(timeline.expected_at(), Some(expected));
     }
 }

@@ -413,6 +413,8 @@ fn decode_wav(path: &Path) -> Result<SamplesBuffer, String> {
 fn sine_wave(cue: BuffSoundCue) -> impl Source + Send + 'static {
     let (frequency, duration) = match cue {
         BuffSoundCue::Triggered => (820.0, 180),
+        BuffSoundCue::PromptAppeared => (880.0, 180),
+        BuffSoundCue::PromptFinished => (660.0, 240),
         BuffSoundCue::PrewarnThree | BuffSoundCue::PrewarnTwo | BuffSoundCue::PrewarnOne => {
             (800.0, 170)
         }

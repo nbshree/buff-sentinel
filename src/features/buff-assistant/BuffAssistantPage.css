@@ -1453,11 +1453,22 @@ button.buff-editor-expand-action[data-slot='button']:hover {
   font-size: 12px;
 }
 
-.buff-add-listener-button > svg {
+.buff-listener-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.buff-add-listener-button:not(.buff-add-prompt-button) > svg {
   width: 17px;
   height: 17px;
   stroke: #2b1b08;
   stroke-width: 2.75;
+}
+
+.buff-add-prompt-button > svg {
+  width: 16px;
+  height: 16px;
 }
 
 .buff-listener-empty {
@@ -1787,6 +1798,11 @@ button.buff-editor-expand-action[data-slot='button']:hover {
 @media (max-width: 620px) {
   .buff-listener-section > header,
   .buff-listener-basics {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .buff-listener-add-actions {
     align-items: stretch;
     flex-direction: column;
   }

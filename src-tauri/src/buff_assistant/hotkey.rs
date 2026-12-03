@@ -416,6 +416,7 @@ mod tests {
         config.listeners = vec![BuffListenerConfig {
             id: "listener-1".into(),
             name: "监听项".into(),
+            kind: crate::buff_assistant::model::BuffListenerKind::Cycle,
             enabled: true,
             hide_in_overlay: false,
             template: Some(BuffTemplateSummary {

@@ -24,7 +24,7 @@
 - `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`
 - `cargo check --manifest-path src-tauri/Cargo.toml`
 - `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`
-- `pnpm tauri:build`
+- `pnpm tauri:build`（仅用户明确要求生成本地测试包、重新打包或提供测试安装包时执行）
 
 ## 编码规范
 
@@ -34,14 +34,21 @@ Rust 端。新增命令时同步更新 TypeScript 与 Rust 的参数和返回类
 
 ## 功能验证
 
-提交前至少验证 TypeScript 构建、前端测试、Rust `fmt/check/clippy` 和 Tauri 安装包构建。
-涉及捕获与悬浮窗时，还应手工覆盖：
+提交前至少验证 TypeScript 构建、前端测试和 Rust `fmt/check/clippy`。Tauri 安装包构建的
+执行条件见“本地测试包”。涉及捕获与悬浮窗时，还应手工覆盖：
 
 - 100%、125%、150% 缩放和混合 DPI 多显示器
 - 左侧或上方副屏产生的负坐标
 - 游戏窗口最小化、关闭、重启后的自动重连
 - 悬浮窗拖动、缩放、鼠标穿透和录屏排除
 - 模板、遮罩、自定义声音和设置持久化
+
+## 本地测试包
+
+- 只有用户明确要求“生成本地测试包”“重新打包”或“提供测试安装包”时，才执行
+  `pnpm tauri:build`、复制测试安装包或更新本地测试产物。
+- 普通开发、缺陷修复、验证和 `pnpm build` 通过后，不得自动重新生成或覆盖本地测试包。
+- 发版流程中的正式签名构建仍按“发布门禁”和 `docs/release.md` 执行。
 
 ## Git 提交与推送
 

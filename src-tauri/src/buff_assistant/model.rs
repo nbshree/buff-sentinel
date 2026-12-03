@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 11;
+pub const CONFIG_SCHEMA_VERSION: u32 = 12;
 pub const MAX_LISTENERS: usize = 8;
 pub const DEFAULT_CYCLE_MS: u64 = 20_000;
 pub const DEFAULT_DEADLINE_GRACE_MS: u64 = 1_500;
@@ -98,6 +98,8 @@ pub enum BuffSoundCue {
     PrewarnThree,
     PrewarnTwo,
     PrewarnOne,
+    PromptAppeared,
+    PromptFinished,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -190,6 +192,8 @@ impl BuffSoundSettings {
             BuffSoundCue::PrewarnThree => &self.prewarn_three_source,
             BuffSoundCue::PrewarnTwo => &self.prewarn_two_source,
             BuffSoundCue::PrewarnOne => &self.prewarn_one_source,
+            BuffSoundCue::PromptAppeared => &self.trigger_source,
+            BuffSoundCue::PromptFinished => &self.prewarn_one_source,
         }
     }
 
@@ -199,6 +203,30 @@ impl BuffSoundSettings {
             BuffSoundCue::PrewarnThree => &mut self.prewarn_three_source,
             BuffSoundCue::PrewarnTwo => &mut self.prewarn_two_source,
             BuffSoundCue::PrewarnOne => &mut self.prewarn_one_source,
+            BuffSoundCue::PromptAppeared => &mut self.trigger_source,
+            BuffSoundCue::PromptFinished => &mut self.prewarn_one_source,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuffPromptSoundSettings {
+    pub appeared_enabled: bool,
+    pub finished_enabled: bool,
+    #[serde(default)]
+    pub appeared_source: BuffSoundSource,
+    #[serde(default)]
+    pub finished_source: BuffSoundSource,
+}
+
+impl Default for BuffPromptSoundSettings {
+    fn default() -> Self {
+        Self {
+            appeared_enabled: true,
+            finished_enabled: true,
+            appeared_source: BuffSoundSource::default(),
+            finished_source: BuffSoundSource::default(),
         }
     }
 }
@@ -317,6 +345,8 @@ pub struct BuffListenerSettings {
     pub confirm_frames: u32,
     pub missing_frames: u32,
     pub sound: BuffSoundSettings,
+    #[serde(default)]
+    pub prompt_sound: BuffPromptSoundSettings,
 }
 
 impl Default for BuffListenerSettings {
@@ -330,6 +360,7 @@ impl Default for BuffListenerSettings {
             confirm_frames: settings.confirm_frames,
             missing_frames: settings.missing_frames,
             sound: settings.sound,
+            prompt_sound: BuffPromptSoundSettings::default(),
         }
     }
 }
@@ -366,8 +397,17 @@ impl From<&BuffAssistantSettings> for BuffListenerSettings {
             confirm_frames: settings.confirm_frames,
             missing_frames: settings.missing_frames,
             sound: settings.sound.clone(),
+            prompt_sound: BuffPromptSoundSettings::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BuffListenerKind {
+    #[default]
+    Cycle,
+    Prompt,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -506,6 +546,8 @@ pub struct BuffAssistantConfig {
 pub struct BuffListenerConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: BuffListenerKind,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     #[serde(default)]
@@ -523,6 +565,9 @@ impl BuffListenerConfig {
             .collect();
         self.name = self.name.trim().chars().take(20).collect();
         self.settings.sanitize();
+        if self.kind == BuffListenerKind::Prompt {
+            self.settings.deadline_grace_ms = 0;
+        }
     }
 }
 
@@ -583,6 +628,7 @@ impl LegacyBuffAssistantConfig {
             .map(|template| BuffListenerConfig {
                 id: "jinzhoutian".into(),
                 name: "金周天".into(),
+                kind: BuffListenerKind::Cycle,
                 enabled: true,
                 hide_in_overlay: false,
                 template: Some(template),
@@ -759,6 +805,7 @@ mod tests {
         let listener = BuffListenerConfig {
             id: "listener-1".into(),
             name: "测试".into(),
+            kind: BuffListenerKind::Cycle,
             enabled: true,
             hide_in_overlay: false,
             template: None,
@@ -770,6 +817,63 @@ mod tests {
         let listener: BuffListenerConfig = serde_json::from_value(value).unwrap();
 
         assert!(!listener.hide_in_overlay);
+    }
+
+    #[test]
+    fn listener_defaults_to_cycle_kind_when_field_is_missing() {
+        let listener = BuffListenerConfig {
+            id: "listener-1".into(),
+            name: "测试".into(),
+            kind: BuffListenerKind::Cycle,
+            enabled: true,
+            hide_in_overlay: false,
+            template: None,
+            settings: BuffListenerSettings::default(),
+        };
+        let mut value = serde_json::to_value(listener).unwrap();
+        value.as_object_mut().unwrap().remove("kind");
+
+        let listener: BuffListenerConfig = serde_json::from_value(value).unwrap();
+
+        assert_eq!(listener.kind, BuffListenerKind::Cycle);
+    }
+
+    #[test]
+    fn prompt_sound_defaults_are_added_to_existing_listener_settings() {
+        let mut value = serde_json::to_value(BuffListenerSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("promptSound");
+
+        let settings: BuffListenerSettings = serde_json::from_value(value).unwrap();
+
+        assert!(settings.prompt_sound.appeared_enabled);
+        assert!(settings.prompt_sound.finished_enabled);
+        assert_eq!(
+            settings.prompt_sound.appeared_source,
+            BuffSoundSource::Template {
+                template_id: DEFAULT_SOUND_TEMPLATE_ID.into()
+            }
+        );
+    }
+
+    #[test]
+    fn prompt_listener_sanitize_clears_the_unused_deadline_grace() {
+        let mut config = BuffAssistantConfig::default();
+        config.listeners.push(BuffListenerConfig {
+            id: "prompt-1".into(),
+            name: "提示".into(),
+            kind: BuffListenerKind::Prompt,
+            enabled: true,
+            hide_in_overlay: false,
+            template: None,
+            settings: BuffListenerSettings {
+                deadline_grace_ms: 1_500,
+                ..BuffListenerSettings::default()
+            },
+        });
+
+        config.sanitize();
+
+        assert_eq!(config.listeners[0].settings.deadline_grace_ms, 0);
     }
 
     #[test]

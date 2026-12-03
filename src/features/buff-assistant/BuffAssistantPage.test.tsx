@@ -4,7 +4,7 @@ import { StrictMode } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { useBuffAssistantController } from '@/hooks/useBuffAssistantController'
-import type { BuffCapturePreview } from '@/lib/buff-sentinel-api'
+import type { BuffCapturePreview, BuffListenerKind } from '@/lib/buff-sentinel-api'
 import { createBuffSentinelApi, installBuffSentinelApi } from '@/test/test-utils'
 
 import { BuffAssistantPage } from './BuffAssistantPage'
@@ -14,7 +14,7 @@ function BuffAssistantHarness() {
   return <BuffAssistantPage controller={controller} />
 }
 
-async function createListenerApi(hideInOverlay = false) {
+async function createListenerApi(hideInOverlay = false, kind: BuffListenerKind = 'cycle') {
   const baseApi = createBuffSentinelApi()
   const baseState = await baseApi.getBuffAssistantState()
   const api = createBuffSentinelApi({
@@ -33,14 +33,15 @@ async function createListenerApi(hideInOverlay = false) {
         {
           id: 'jinzhoutian',
           name: '金周天',
+          kind,
           enabled: true,
           hideInOverlay,
           template: { id: 'template', width: 32, height: 32 },
           settings: {
-            cycleMs: 20_000,
-            deadlineGraceMs: 1500,
-            matchMode: 'pixel',
-            threshold: 0.95,
+            cycleMs: kind === 'prompt' ? 60_000 : 20_000,
+            deadlineGraceMs: kind === 'prompt' ? 0 : 1500,
+            matchMode: kind === 'prompt' ? 'brightText' : 'pixel',
+            threshold: kind === 'prompt' ? 0.84 : 0.95,
             confirmFrames: 3,
             missingFrames: 5,
             sound: {
@@ -53,6 +54,12 @@ async function createListenerApi(hideInOverlay = false) {
               prewarnTwoSource: { type: 'sine' },
               prewarnOneSource: { type: 'sine' },
               volume: 0.45
+            },
+            promptSound: {
+              appearedEnabled: true,
+              finishedEnabled: true,
+              appearedSource: { type: 'sine' },
+              finishedSource: { type: 'sine' }
             }
           }
         }
@@ -551,7 +558,7 @@ describe('BuffAssistantPage', () => {
     expect(within(dialog).getByRole('checkbox', { name: '隐藏浮窗显示' })).not.toBeChecked()
     await user.clear(within(dialog).getByRole('spinbutton', { name: '周期（秒）' }))
     await user.type(within(dialog).getByRole('spinbutton', { name: '周期（秒）' }), '30')
-    await user.click(within(dialog).getByRole('button', { name: '保存监听项' }))
+    await user.click(within(dialog).getByRole('button', { name: '保存监听图标' }))
 
     await waitFor(() =>
       expect(api.updateBuffListener).toHaveBeenCalledWith(
@@ -576,7 +583,7 @@ describe('BuffAssistantPage', () => {
     expect(within(dialog).getByText('仍会继续监听和播放提示音，仅不显示在悬浮窗中。')).toBeVisible()
 
     await user.click(hideInOverlay)
-    await user.click(within(dialog).getByRole('button', { name: '保存监听项' }))
+    await user.click(within(dialog).getByRole('button', { name: '保存监听图标' }))
 
     await waitFor(() =>
       expect(api.updateBuffListener).toHaveBeenCalledWith(
@@ -585,6 +592,56 @@ describe('BuffAssistantPage', () => {
         true,
         false,
         expect.any(Object)
+      )
+    )
+  })
+
+  it('offers prompt and cycle creation actions in the listener section', async () => {
+    const api = await createListenerApi()
+    installBuffSentinelApi(api)
+    render(<BuffAssistantHarness />)
+
+    expect(await screen.findByRole('button', { name: '添加提示图标' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '添加监听图标' })).toBeVisible()
+  })
+
+  it('edits a prompt listener with a fixed countdown and two sounds', async () => {
+    const user = userEvent.setup()
+    const api = await createListenerApi(false, 'prompt')
+    installBuffSentinelApi(api)
+    render(<BuffAssistantHarness />)
+
+    expect(await screen.findByText('提示图标模板已配置')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '编辑' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑提示图标' })
+    const duration = within(dialog).getByRole('spinbutton', { name: '倒计时（秒）' })
+
+    expect(duration).toHaveValue(60)
+    expect(duration).toHaveAttribute('step', '1')
+    expect(within(dialog).getByRole('combobox', { name: '识别模式' })).toHaveTextContent('亮色文字')
+    expect(within(dialog).getByRole('spinbutton', { name: '匹配阈值' })).toHaveValue(0.84)
+    expect(within(dialog).queryByRole('spinbutton', { name: /触发宽限期/ })).toBeNull()
+    expect(within(dialog).getByRole('checkbox', { name: '出现提示音' })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: '倒计时结束提示音' })).toBeChecked()
+    expect(within(dialog).queryByRole('checkbox', { name: '倒计时 1 秒提示音' })).toBeNull()
+
+    await user.clear(duration)
+    await user.type(duration, '30')
+    await user.click(within(dialog).getByRole('button', { name: '保存提示图标' }))
+
+    await waitFor(() =>
+      expect(api.updateBuffListener).toHaveBeenCalledWith(
+        'jinzhoutian',
+        '金周天',
+        true,
+        false,
+        expect.objectContaining({
+          cycleMs: 30_000,
+          promptSound: expect.objectContaining({
+            appearedEnabled: true,
+            finishedEnabled: true
+          })
+        })
       )
     )
   })
