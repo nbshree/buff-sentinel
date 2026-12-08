@@ -1,4 +1,4 @@
-import { Keyboard, MousePointer2, RotateCcw } from 'lucide-react'
+import { Keyboard, MousePointer2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { Button } from '../../components/ui/button'
@@ -11,9 +11,10 @@ import type {
 type GestureRecorderProps = {
   id: string
   label: string
-  value: MacroInputGesture
+  value: MacroInputGesture | null
   disabled?: boolean
-  onChange: (gesture: MacroInputGesture) => void
+  allowClear?: boolean
+  onChange: (gesture: MacroInputGesture | null) => void
 }
 
 export function GestureRecorder({
@@ -21,6 +22,7 @@ export function GestureRecorder({
   label,
   value,
   disabled = false,
+  allowClear = false,
   onChange
 }: GestureRecorderProps) {
   const [recording, setRecording] = useState(false)
@@ -99,28 +101,39 @@ export function GestureRecorder({
             setError(null)
           }}
         >
-          {value.type === 'mouse' ? (
+          {value?.type === 'mouse' ? (
             <MousePointer2 aria-hidden="true" />
           ) : (
             <Keyboard aria-hidden="true" />
           )}
-          <span>{recording ? '请按下鼠标键或组合键…' : formatGesture(value)}</span>
+          <span>
+            {recording ? '请按下鼠标键或组合键…' : value ? formatGesture(value) : '未设置'}
+          </span>
         </button>
         <Button
-          aria-label={`重新录入${label}`}
+          aria-label={allowClear && value ? `清除${label}` : `重新录入${label}`}
           disabled={disabled}
           size="icon"
           type="button"
           variant="outline"
           onClick={() => {
-            setRecording(true)
-            setError(null)
+            if (allowClear && value) {
+              onChange(null)
+              setRecording(false)
+              setError(null)
+            } else {
+              setRecording(true)
+              setError(null)
+            }
           }}
         >
-          <RotateCcw aria-hidden="true" />
+          {allowClear && value ? <X aria-hidden="true" /> : <RotateCcw aria-hidden="true" />}
         </Button>
       </div>
-      <p id={`${id}-help`}>支持鼠标中键、右键、侧键和键盘组合；字母与数字必须搭配修饰键。</p>
+      <p id={`${id}-help`}>
+        支持鼠标中键、右键、侧键和键盘组合；字母与数字必须搭配修饰键。
+        {allowClear ? '留空表示不使用此热键。' : ''}
+      </p>
       {error ? (
         <p id={`${id}-error`} className="macro-field-error" role="alert">
           {error}

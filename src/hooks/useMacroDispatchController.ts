@@ -18,18 +18,14 @@ const defaultState: MacroDispatchState = {
       triggerGesture: { type: 'mouse', button: 'right', modifiers: [] },
       preActionGesture: { type: 'mouse', button: 'middle', modifiers: [] },
       triggerDelayMs: 500,
-      threshold: 0.9,
+      threshold: 0.84,
       ambiguityMargin: 0.05,
       coordinateGesture: {
         type: 'key',
         key: 'Q',
         modifiers: ['control', 'alt']
       },
-      emergencyStopGesture: {
-        type: 'key',
-        key: 'Esc',
-        modifiers: ['control', 'alt']
-      },
+      toggleGesture: null,
       restoreCursorDefault: true
     },
     searchRegion: null,

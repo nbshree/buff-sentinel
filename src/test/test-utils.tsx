@@ -62,11 +62,7 @@ export function createBuffSentinelApi(
           key: 'Q',
           modifiers: ['control', 'alt']
         },
-        emergencyStopGesture: {
-          type: 'key',
-          key: 'Esc',
-          modifiers: ['control', 'alt']
-        },
+        toggleGesture: null,
         restoreCursorDefault: true
       },
       searchRegion: null,

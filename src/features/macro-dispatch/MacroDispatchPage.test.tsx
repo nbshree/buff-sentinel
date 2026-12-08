@@ -88,7 +88,67 @@ describe('MacroDispatchPage', () => {
 
     expect(document.getElementById('macro-trigger-gesture')).toHaveTextContent('鼠标右键')
     expect(document.getElementById('macro-pre-action-gesture')).toHaveTextContent('鼠标中键')
+    expect(document.getElementById('macro-toggle-gesture')).toHaveTextContent('未设置')
     expect(screen.getByText('前置动作后等待（毫秒）')).toBeInTheDocument()
+  })
+
+  it('records and clears the optional enable-toggle hotkey', async () => {
+    installBuffSentinelApi(createBuffSentinelApi())
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+    await userEvent.click(screen.getByRole('button', { name: '启停热键' }))
+    fireEvent.keyDown(window, { key: 'F9' })
+    expect(screen.getByText('F9')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '清除启停热键' }))
+    expect(document.getElementById('macro-toggle-gesture')).toHaveTextContent('未设置')
+  })
+
+  it('allows required-looking gestures to be cleared and saved as empty', async () => {
+    const api = createBuffSentinelApi()
+    installBuffSentinelApi(api)
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+    await userEvent.click(screen.getByRole('button', { name: '清除触发手势' }))
+    await userEvent.click(screen.getByRole('button', { name: '清除前置宏动作' }))
+    await userEvent.click(screen.getByRole('button', { name: '清除坐标采集手势' }))
+
+    expect(document.getElementById('macro-trigger-gesture')).toHaveTextContent('未设置')
+    expect(document.getElementById('macro-pre-action-gesture')).toHaveTextContent('未设置')
+    expect(document.getElementById('macro-coordinate-gesture')).toHaveTextContent('未设置')
+
+    await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(api.saveMacroDispatchSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          triggerGesture: null,
+          preActionGesture: null,
+          coordinateGesture: null
+        })
+      )
+    )
+  })
+
+  it('allows clearing and replacing a numeric setting before validating it', async () => {
+    const api = createBuffSentinelApi()
+    installBuffSentinelApi(api)
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+    const threshold = screen.getByRole('spinbutton', { name: '新状态默认阈值（%）' })
+    await userEvent.clear(threshold)
+    expect(threshold).toHaveValue(null)
+    await userEvent.type(threshold, '86')
+    expect(threshold).toHaveValue(86)
+
+    await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(api.saveMacroDispatchSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ threshold: 0.86 })
+      )
+    )
   })
 
   it('opens an existing state without entering an update loop', async () => {
@@ -107,11 +167,7 @@ describe('MacroDispatchPage', () => {
             key: 'Q',
             modifiers: ['control', 'alt']
           },
-          emergencyStopGesture: {
-            type: 'key',
-            key: 'Esc',
-            modifiers: ['control', 'alt']
-          },
+          toggleGesture: null,
           restoreCursorDefault: true
         },
         searchRegion: { x: 0, y: 0, width: 1, height: 1 },

@@ -350,11 +350,15 @@
   flex: 1;
   flex-direction: column;
   gap: 10px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2px 14px 14px;
+  scrollbar-gutter: stable;
 }
 
 .macro-state-card {
+  flex: 0 0 auto;
   overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: 11px;
@@ -637,15 +641,17 @@
 }
 
 .macro-editor-dialog {
-  width: min(940px, calc(100vw - 60px));
-  max-height: calc(100vh - 60px);
+  width: min(1120px, calc(100vw - 56px));
+  max-width: calc(100vw - 56px);
+  max-height: calc(100vh - 56px);
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
   padding: 0;
 }
 
 .macro-branch-dialog {
-  width: min(1040px, calc(100vw - 56px));
+  width: min(1120px, calc(100vw - 56px));
+  max-width: calc(100vw - 56px);
   max-height: calc(100vh - 56px);
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;

@@ -4,12 +4,12 @@ use crate::buff_assistant::model::{
     BuffMatchMode, BuffTarget, BuffTemplateSummary, NormalizedRect,
 };
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 5;
 pub const MAX_STATES: usize = 12;
 pub const MAX_BRANCHES_PER_STATE: usize = 16;
 pub const MAX_ACTIONS_PER_BRANCH: usize = 64;
 pub const DEFAULT_TRIGGER_DELAY_MS: u64 = 500;
-pub const DEFAULT_THRESHOLD: f32 = 0.90;
+pub const DEFAULT_THRESHOLD: f32 = 0.84;
 pub const DEFAULT_AMBIGUITY_MARGIN: f32 = 0.05;
 pub const DEFAULT_ACTION_DELAY_MS: u64 = 200;
 
@@ -66,13 +66,6 @@ impl InputGesture {
     pub fn coordinate_default() -> Self {
         Self::Key {
             key: "Q".into(),
-            modifiers: vec![InputModifier::Control, InputModifier::Alt],
-        }
-    }
-
-    pub fn emergency_default() -> Self {
-        Self::Key {
-            key: "Esc".into(),
             modifiers: vec![InputModifier::Control, InputModifier::Alt],
         }
     }
@@ -136,7 +129,6 @@ pub enum MatchOutcome {
     AmbiguousState,
     AmbiguousBranch,
     TargetUnavailable,
-    EmergencyStopped,
     Error,
 }
 
@@ -145,10 +137,10 @@ pub enum MatchOutcome {
 pub struct MacroDispatchSettings {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
-    pub trigger_gesture: InputGesture,
+    #[serde(default = "default_trigger_gesture")]
+    pub trigger_gesture: Option<InputGesture>,
     #[serde(default = "default_pre_action_gesture")]
-    pub pre_action_gesture: InputGesture,
+    pub pre_action_gesture: Option<InputGesture>,
     #[serde(default = "default_trigger_delay_ms")]
     pub trigger_delay_ms: u64,
     #[serde(default = "default_threshold")]
@@ -156,9 +148,9 @@ pub struct MacroDispatchSettings {
     #[serde(default = "default_ambiguity_margin")]
     pub ambiguity_margin: f32,
     #[serde(default = "default_coordinate_gesture")]
-    pub coordinate_gesture: InputGesture,
-    #[serde(default = "default_emergency_stop_gesture")]
-    pub emergency_stop_gesture: InputGesture,
+    pub coordinate_gesture: Option<InputGesture>,
+    #[serde(default)]
+    pub toggle_gesture: Option<InputGesture>,
     #[serde(default = "enabled_by_default")]
     pub restore_cursor_default: bool,
 }
@@ -167,13 +159,13 @@ impl Default for MacroDispatchSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            trigger_gesture: InputGesture::default(),
-            pre_action_gesture: InputGesture::pre_action_default(),
+            trigger_gesture: Some(InputGesture::default()),
+            pre_action_gesture: Some(InputGesture::pre_action_default()),
             trigger_delay_ms: DEFAULT_TRIGGER_DELAY_MS,
             threshold: DEFAULT_THRESHOLD,
             ambiguity_margin: DEFAULT_AMBIGUITY_MARGIN,
-            coordinate_gesture: InputGesture::coordinate_default(),
-            emergency_stop_gesture: InputGesture::emergency_default(),
+            coordinate_gesture: Some(InputGesture::coordinate_default()),
+            toggle_gesture: None,
             restore_cursor_default: true,
         }
     }
@@ -181,10 +173,17 @@ impl Default for MacroDispatchSettings {
 
 impl MacroDispatchSettings {
     pub fn sanitize(&mut self) -> Result<(), String> {
-        self.trigger_gesture.sanitize()?;
-        self.pre_action_gesture.sanitize()?;
-        self.coordinate_gesture.sanitize()?;
-        self.emergency_stop_gesture.sanitize()?;
+        for gesture in [
+            &mut self.trigger_gesture,
+            &mut self.pre_action_gesture,
+            &mut self.coordinate_gesture,
+            &mut self.toggle_gesture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            gesture.sanitize()?;
+        }
         self.trigger_delay_ms = self.trigger_delay_ms.clamp(0, 5_000);
         self.threshold = if self.threshold.is_finite() {
             self.threshold.clamp(0.50, 0.99)
@@ -197,10 +196,13 @@ impl MacroDispatchSettings {
             DEFAULT_AMBIGUITY_MARGIN
         };
         let gestures = [
-            ("触发手势", &self.trigger_gesture),
-            ("坐标采集手势", &self.coordinate_gesture),
-            ("紧急停止手势", &self.emergency_stop_gesture),
-        ];
+            ("触发手势", self.trigger_gesture.as_ref()),
+            ("坐标采集手势", self.coordinate_gesture.as_ref()),
+            ("启停热键", self.toggle_gesture.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, gesture)| gesture.map(|gesture| (name, gesture)))
+        .collect::<Vec<_>>();
         for (index, (left_name, left)) in gestures.iter().enumerate() {
             for (right_name, right) in gestures.iter().skip(index + 1) {
                 if left.conflict_key() == right.conflict_key() {
@@ -394,9 +396,10 @@ impl Default for MacroDispatchConfig {
 impl MacroDispatchConfig {
     pub fn migrate(&mut self) {
         if self.schema_version < 2
-            && self.settings.trigger_gesture == InputGesture::pre_action_default()
+            && self.settings.trigger_gesture.as_ref()
+                == Some(&InputGesture::pre_action_default())
         {
-            self.settings.trigger_gesture = InputGesture::default();
+            self.settings.trigger_gesture = Some(InputGesture::default());
         }
         if self.schema_version < 3 {
             self.settings.enabled = false;
@@ -410,6 +413,9 @@ impl MacroDispatchConfig {
                     });
                 }
             }
+        }
+        if self.schema_version < 4 {
+            self.settings.toggle_gesture = None;
         }
         self.schema_version = CONFIG_SCHEMA_VERSION;
     }
@@ -518,8 +524,12 @@ pub fn default_trigger_delay_ms() -> u64 {
     DEFAULT_TRIGGER_DELAY_MS
 }
 
-pub fn default_pre_action_gesture() -> InputGesture {
-    InputGesture::pre_action_default()
+pub fn default_trigger_gesture() -> Option<InputGesture> {
+    Some(InputGesture::default())
+}
+
+pub fn default_pre_action_gesture() -> Option<InputGesture> {
+    Some(InputGesture::pre_action_default())
 }
 
 pub fn default_threshold() -> f32 {
@@ -534,12 +544,8 @@ pub fn default_action_delay_ms() -> u64 {
     DEFAULT_ACTION_DELAY_MS
 }
 
-pub fn default_coordinate_gesture() -> InputGesture {
-    InputGesture::coordinate_default()
-}
-
-pub fn default_emergency_stop_gesture() -> InputGesture {
-    InputGesture::emergency_default()
+pub fn default_coordinate_gesture() -> Option<InputGesture> {
+    Some(InputGesture::coordinate_default())
 }
 
 pub fn default_mouse_button() -> MouseButton {
@@ -657,18 +663,20 @@ mod tests {
         assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(
             config.settings.trigger_gesture,
-            InputGesture::Mouse {
+            Some(InputGesture::Mouse {
                 button: MouseButton::Right,
                 modifiers: Vec::new(),
-            }
+            })
         );
         assert_eq!(
             config.settings.pre_action_gesture,
-            InputGesture::Mouse {
+            Some(InputGesture::Mouse {
                 button: MouseButton::Middle,
                 modifiers: Vec::new(),
-            }
+            })
         );
+        assert!((config.settings.threshold - 0.84).abs() < f32::EPSILON);
+        assert!(config.settings.toggle_gesture.is_none());
     }
 
     #[test]
@@ -677,21 +685,21 @@ mod tests {
             schema_version: 1,
             ..MacroDispatchConfig::default()
         };
-        config.settings.trigger_gesture = InputGesture::pre_action_default();
+        config.settings.trigger_gesture = Some(InputGesture::pre_action_default());
 
         config.migrate();
 
         assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(
             config.settings.trigger_gesture,
-            InputGesture::Mouse {
+            Some(InputGesture::Mouse {
                 button: MouseButton::Right,
                 modifiers: Vec::new(),
-            }
+            })
         );
         assert_eq!(
             config.settings.pre_action_gesture,
-            InputGesture::pre_action_default()
+            Some(InputGesture::pre_action_default())
         );
     }
 
@@ -761,21 +769,30 @@ mod tests {
     #[test]
     fn rejects_unsafe_or_duplicate_gestures() {
         let mut settings = MacroDispatchSettings {
-            trigger_gesture: InputGesture::Mouse {
+            trigger_gesture: Some(InputGesture::Mouse {
                 button: MouseButton::Left,
                 modifiers: Vec::new(),
-            },
+            }),
             ..MacroDispatchSettings::default()
         };
         assert!(settings.sanitize().is_err());
 
-        settings.trigger_gesture = InputGesture::coordinate_default();
+        settings.trigger_gesture = Some(InputGesture::coordinate_default());
         assert!(settings.sanitize().is_err());
 
-        settings.coordinate_gesture = InputGesture::Key {
+        settings.coordinate_gesture = Some(InputGesture::Key {
             key: "Q".into(),
             modifiers: vec![InputModifier::Shift],
-        };
+        });
+        assert!(settings.sanitize().is_ok());
+
+        settings.toggle_gesture = settings.trigger_gesture.clone();
+        assert!(settings.sanitize().is_err());
+
+        settings.trigger_gesture = None;
+        settings.pre_action_gesture = None;
+        settings.coordinate_gesture = None;
+        settings.toggle_gesture = None;
         assert!(settings.sanitize().is_ok());
     }
 

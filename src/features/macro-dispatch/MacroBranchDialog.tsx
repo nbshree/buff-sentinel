@@ -65,6 +65,7 @@ type MacroBranchDialogProps = {
   getTemplate: (stateId: string, branchId: string) => Promise<BuffTemplatePreview>
   onSave: (request: SaveMacroDispatchBranchRequest) => Promise<unknown>
   coordinateGestureLabel: string
+  coordinateCaptureEnabled?: boolean
   coordinateCaptureBranchId: string | null
   onStartCoordinateCapture: (stateId: string, branchId: string) => Promise<unknown>
   onStopCoordinateCapture: () => Promise<unknown>
@@ -83,6 +84,7 @@ export function MacroBranchDialog({
   getTemplate,
   onSave,
   coordinateGestureLabel,
+  coordinateCaptureEnabled = true,
   coordinateCaptureBranchId,
   onStartCoordinateCapture,
   onStopCoordinateCapture
@@ -100,8 +102,11 @@ export function MacroBranchDialog({
   const [actions, setActions] = useState<MacroAction[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [draftBranchId, setDraftBranchId] = useState(createDraftBranchId)
   const maskRef = useRef<MaskEditorHandle>(null)
   const initializedSessionRef = useRef<string | null>(null)
+  const captureOwnerRef = useRef(false)
+  const stoppingForeignBranchRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -111,6 +116,7 @@ export function MacroBranchDialog({
     const sessionKey = `${stateId}:${branch?.id ?? 'new-branch'}`
     if (initializedSessionRef.current === sessionKey) return
     initializedSessionRef.current = sessionKey
+    if (!branch) setDraftBranchId(createDraftBranchId())
     setName(branch?.name ?? '')
     setEnabled(branch?.enabled ?? true)
     setRestoreCursor(branch?.restoreCursor ?? defaultRestoreCursor)
@@ -150,6 +156,10 @@ export function MacroBranchDialog({
     if (open && branch) setActions(branch.actions)
   }, [branch, open])
 
+  const activeBranchId = branch?.id ?? draftBranchId
+  const capturingCoordinates = coordinateCaptureBranchId === activeBranchId
+  captureOwnerRef.current = capturingCoordinates
+
   async function capturePreview(): Promise<void> {
     setError(null)
     try {
@@ -167,6 +177,35 @@ export function MacroBranchDialog({
       setError(toMessage(reason))
     }
   }
+
+  useEffect(() => {
+    if (!open || !coordinateCaptureBranchId || coordinateCaptureBranchId === activeBranchId) {
+      stoppingForeignBranchRef.current = null
+      return
+    }
+    if (stoppingForeignBranchRef.current === coordinateCaptureBranchId) return
+    stoppingForeignBranchRef.current = coordinateCaptureBranchId
+    void onStopCoordinateCapture()
+      .catch((reason: unknown) => setError(toMessage(reason)))
+      .finally(() => {
+        stoppingForeignBranchRef.current = null
+      })
+  }, [activeBranchId, coordinateCaptureBranchId, onStopCoordinateCapture, open])
+
+  useEffect(
+    () => () => {
+      if (!captureOwnerRef.current) return
+      captureOwnerRef.current = false
+      void onStopCoordinateCapture().catch(() => undefined)
+    },
+    [onStopCoordinateCapture]
+  )
+
+  useEffect(() => {
+    if (open || !captureOwnerRef.current) return
+    captureOwnerRef.current = false
+    void onStopCoordinateCapture().catch(() => undefined)
+  }, [onStopCoordinateCapture, open])
 
   async function save(): Promise<void> {
     if (capturingCoordinates) {
@@ -196,7 +235,7 @@ export function MacroBranchDialog({
         templateChanged || maskChanged ? maskRef.current?.getMaskDataUrl() : undefined
       await onSave({
         stateId,
-        branchId: branch?.id ?? null,
+        branchId: activeBranchId,
         name: trimmed,
         enabled,
         restoreCursor,
@@ -214,8 +253,11 @@ export function MacroBranchDialog({
   }
 
   async function saveAndStartCoordinateCapture(): Promise<void> {
-    if (!branch) return
-    if (coordinateCaptureBranchId === branch.id) {
+    if (!coordinateCaptureEnabled) {
+      setError('请先在触发设置中配置坐标采集手势')
+      return
+    }
+    if (coordinateCaptureBranchId === activeBranchId) {
       try {
         await onStopCoordinateCapture()
       } catch (reason) {
@@ -225,7 +267,7 @@ export function MacroBranchDialog({
     }
     if (!(await persistBranch(false))) return
     try {
-      await onStartCoordinateCapture(stateId, branch.id)
+      await onStartCoordinateCapture(stateId, activeBranchId)
     } catch (reason) {
       setError(toMessage(reason))
     }
@@ -260,14 +302,23 @@ export function MacroBranchDialog({
   }
 
   const hasEnabledAction = actions.some((action) => action.enabled)
-  const capturingCoordinates =
-    Boolean(branch) && coordinateCaptureBranchId === branch?.id
 
   function handleOpenChange(nextOpen: boolean): void {
-    if (!nextOpen && capturingCoordinates) {
-      void onStopCoordinateCapture().catch((reason: unknown) => setError(toMessage(reason)))
+    if (nextOpen) {
+      onOpenChange(true)
+      return
     }
-    onOpenChange(nextOpen)
+    if (!capturingCoordinates) {
+      captureOwnerRef.current = false
+      onOpenChange(false)
+      return
+    }
+    void onStopCoordinateCapture()
+      .then(() => {
+        captureOwnerRef.current = false
+        onOpenChange(false)
+      })
+      .catch((reason: unknown) => setError(toMessage(reason)))
   }
 
   return (
@@ -381,21 +432,19 @@ export function MacroBranchDialog({
                 <span className="macro-count-badge">{actions.length}/64</span>
               </div>
               <div className="macro-action-toolbar" aria-label="添加动作">
-                {branch ? (
-                  <Button
-                    disabled={busy || loading}
-                    type="button"
-                    variant={capturingCoordinates ? 'destructive' : 'outline'}
-                    onClick={() => void saveAndStartCoordinateCapture()}
-                  >
-                    {capturingCoordinates ? (
-                      <Square aria-hidden="true" />
-                    ) : (
-                      <Crosshair aria-hidden="true" />
-                    )}
-                    {capturingCoordinates ? '停止采集坐标' : '采集坐标'}
-                  </Button>
-                ) : null}
+                <Button
+                  disabled={busy || loading || !coordinateCaptureEnabled || (!branch && !crop)}
+                  type="button"
+                  variant={capturingCoordinates ? 'destructive' : 'outline'}
+                  onClick={() => void saveAndStartCoordinateCapture()}
+                >
+                  {capturingCoordinates ? (
+                    <Square aria-hidden="true" />
+                  ) : (
+                    <Crosshair aria-hidden="true" />
+                  )}
+                  {capturingCoordinates ? '停止采集坐标' : '采集坐标'}
+                </Button>
                 <Button type="button" variant="outline" onClick={() => addAction('click')}>
                   <MousePointer2 aria-hidden="true" />
                   坐标点击
@@ -415,7 +464,9 @@ export function MacroBranchDialog({
               </div>
               {actions.length === 0 ? (
                 <div className="macro-editor-placeholder">
-                  保存模板后，可在分支卡片或这里启动坐标采集。
+                  {branch
+                    ? '可在分支卡片或这里启动坐标采集。'
+                    : '新建分支会先保存当前配置，再进入坐标采集。'}
                 </div>
               ) : (
                 <div className="macro-action-list">
@@ -782,6 +833,14 @@ function ModifierChecks({
       ))}
     </div>
   )
+}
+
+function createDraftBranchId(): string {
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `branch-${suffix}`
 }
 
 function createDefaultAction(type: MacroActionKind['type']): MacroAction {

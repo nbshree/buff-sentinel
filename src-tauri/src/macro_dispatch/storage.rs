@@ -169,11 +169,11 @@ mod tests {
         assert_eq!(loaded.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(
             loaded.settings.trigger_gesture,
-            super::super::model::InputGesture::default()
+            Some(super::super::model::InputGesture::default())
         );
         assert_eq!(
             loaded.settings.pre_action_gesture,
-            super::super::model::InputGesture::pre_action_default()
+            Some(super::super::model::InputGesture::pre_action_default())
         );
         fs::remove_dir_all(directory).expect("remove test directory");
     }

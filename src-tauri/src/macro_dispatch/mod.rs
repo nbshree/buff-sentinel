@@ -654,18 +654,22 @@ pub fn start_macro_coordinate_capture(
     branch_id: String,
 ) -> Result<MacroDispatchStateSnapshot, String> {
     ensure_configuration_editable(state.inner())?;
-    let (exists, accelerator) = {
+    let (exists, coordinate_gesture, accelerator) = {
         let inner = state.lock();
         (
             inner.config.states.iter().any(|item| {
                 item.id == state_id && item.branches.iter().any(|branch| branch.id == branch_id)
             }),
+            inner.config.settings.coordinate_gesture.clone(),
             coordinate_accelerator(&inner.config.settings),
         )
     };
     if !exists {
         return Err("目标分支不存在".into());
     }
+    let Some(coordinate_gesture) = coordinate_gesture else {
+        return Err("请先设置坐标采集手势".into());
+    };
     {
         let mut inner = state.lock();
         clear_coordinate_capture_locked(&app, &mut inner);
@@ -681,7 +685,7 @@ pub fn start_macro_coordinate_capture(
         inner.registered_coordinate_accelerator = accelerator;
         let hint = format!(
             "坐标采集中：移动鼠标后按 {} 记录屏幕坐标",
-            input::gesture_label(&inner.config.settings.coordinate_gesture)
+            input::gesture_label(&coordinate_gesture)
         );
         push_log_locked(&mut inner, hint);
         snapshot_from_runtime(&app, &inner)
@@ -808,11 +812,17 @@ pub(crate) fn validate_buff_monitor_hotkey(
     };
     let settings = state.lock().config.settings.clone();
     let monitor = normalize_accelerator(monitor_hotkey);
-    for (label, gesture) in [
-        ("触发手势", &settings.trigger_gesture),
-        ("坐标采集手势", &settings.coordinate_gesture),
-        ("紧急停止手势", &settings.emergency_stop_gesture),
-    ] {
+    let mut gestures = Vec::new();
+    if let Some(trigger) = &settings.trigger_gesture {
+        gestures.push(("触发手势", trigger));
+    }
+    if let Some(coordinate) = &settings.coordinate_gesture {
+        gestures.push(("坐标采集手势", coordinate));
+    }
+    if let Some(toggle) = &settings.toggle_gesture {
+        gestures.push(("启停热键", toggle));
+    }
+    for (label, gesture) in gestures {
         if let InputGesture::Key { key, modifiers } = gesture {
             let accelerator = key_accelerator(key, modifiers);
             if accelerator == monitor {
@@ -828,32 +838,45 @@ pub(crate) fn handle_global_gesture(app: &AppHandle, gesture: InputGesture) -> b
         return false;
     };
     let key = gesture.conflict_key();
-    let (enabled, emergency, coordinate, trigger, coordinate_branch, activity) = {
+    let (enabled, toggle, coordinate, trigger, coordinate_branch, activity) = {
         let inner = state.lock();
         (
             inner.config.settings.enabled,
-            inner.config.settings.emergency_stop_gesture.conflict_key(),
-            inner.config.settings.coordinate_gesture.conflict_key(),
-            inner.config.settings.trigger_gesture.conflict_key(),
+            inner
+                .config
+                .settings
+                .toggle_gesture
+                .as_ref()
+                .map(InputGesture::conflict_key),
+            inner
+                .config
+                .settings
+                .coordinate_gesture
+                .as_ref()
+                .map(InputGesture::conflict_key),
+            inner
+                .config
+                .settings
+                .trigger_gesture
+                .as_ref()
+                .map(InputGesture::conflict_key),
             inner.coordinate_capture_branch_id.clone(),
             inner.activity,
         )
     };
-    if key == emergency {
-        if enabled || is_busy(activity) {
-            emergency_stop(app);
-            return true;
-        }
-        return false;
+    if toggle.as_deref() == Some(key.as_str()) {
+        let app = app.clone();
+        thread::spawn(move || toggle_enabled_internal(&app));
+        return true;
     }
-    if key == coordinate
+    if coordinate.as_deref() == Some(key.as_str())
         && coordinate_branch.is_some()
         && matches!(gesture, InputGesture::Mouse { .. })
     {
         capture_coordinate_async(app.clone());
         return true;
     }
-    if key == trigger && enabled {
+    if trigger.as_deref() == Some(key.as_str()) && enabled {
         if is_busy(activity) {
             append_log(app, "智能宏执行中，本次触发已忽略");
         } else {
@@ -920,10 +943,16 @@ fn run_trigger(app: AppHandle, token: u64) {
             buff_assistant::shared_capture_border_setting(&app),
         )
     };
-    if !input::wait_for_gesture_release(
-        &config.settings.trigger_gesture,
-        Duration::from_millis(1_000),
-    ) {
+    let Some(trigger_gesture) = &config.settings.trigger_gesture else {
+        finish_with_outcome(
+            &app,
+            token,
+            MacroMatchResult::outcome(MatchOutcome::Error),
+            "触发手势未设置，已取消本次执行".into(),
+        );
+        return;
+    };
+    if !input::wait_for_gesture_release(trigger_gesture, Duration::from_millis(1_000)) {
         finish_with_outcome(
             &app,
             token,
@@ -932,22 +961,26 @@ fn run_trigger(app: AppHandle, token: u64) {
         );
         return;
     }
-    if let Err(error) = input::send_gesture(&config.settings.pre_action_gesture) {
-        finish_with_outcome(
+    if let Some(pre_action) = &config.settings.pre_action_gesture {
+        if let Err(error) = input::send_gesture(pre_action) {
+            finish_with_outcome(
+                &app,
+                token,
+                MacroMatchResult::outcome(MatchOutcome::Error),
+                format!("前置宏动作执行失败：{error}"),
+            );
+            return;
+        }
+        append_log(
             &app,
-            token,
-            MacroMatchResult::outcome(MatchOutcome::Error),
-            format!("前置宏动作执行失败：{error}"),
+            format!(
+                "已执行前置宏动作：{}",
+                input::gesture_label(pre_action)
+            ),
         );
-        return;
+    } else {
+        append_log(&app, "未配置前置宏动作，直接进入识别");
     }
-    append_log(
-        &app,
-        format!(
-            "已执行前置宏动作：{}",
-            input::gesture_label(&config.settings.pre_action_gesture)
-        ),
-    );
     let capture_deadline = Instant::now() + Duration::from_millis(config.settings.trigger_delay_ms);
     let prepared = match prepare_recognition(&app, &config) {
         Ok(prepared) => prepared,
@@ -1596,27 +1629,6 @@ fn capture_coordinate(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn emergency_stop(app: &AppHandle) {
-    input::release_safety();
-    let state = app.state::<MacroDispatch>();
-    let snapshot = {
-        let mut inner = state.lock();
-        if let Some((x, y)) = inner.run_cursor_origin.take() {
-            let _ = input::move_cursor(x, y);
-        }
-        inner.run_token = inner.run_token.wrapping_add(1);
-        inner.activity = if inner.config.settings.enabled {
-            MacroActivity::Ready
-        } else {
-            MacroActivity::Disabled
-        };
-        inner.last_match = Some(MacroMatchResult::outcome(MatchOutcome::EmergencyStopped));
-        push_log_locked(&mut inner, "已触发智能宏紧急停止");
-        snapshot_from_runtime(app, &inner)
-    };
-    emit_state(app, snapshot);
-}
-
 fn finish_success(app: &AppHandle, token: u64) {
     let state = app.state::<MacroDispatch>();
     let snapshot = {
@@ -1670,7 +1682,6 @@ fn finish_with_match(app: &AppHandle, token: u64, result: MacroMatchResult) {
         MatchOutcome::AmbiguousState => "多个状态模板得分接近，已拒绝执行",
         MatchOutcome::AmbiguousBranch => "多个分支模板得分接近，已拒绝执行",
         MatchOutcome::TargetUnavailable => "共享游戏窗口不可用",
-        MatchOutcome::EmergencyStopped => "宏已紧急停止",
         MatchOutcome::Matched => "智能宏匹配完成",
         MatchOutcome::Error => "智能宏识别失败",
     };
@@ -1882,11 +1893,17 @@ fn validate_against_buff_hotkey(
         return Ok(());
     };
     let monitor = normalize_accelerator(&monitor);
-    for (label, gesture) in [
-        ("触发手势", &settings.trigger_gesture),
-        ("坐标采集手势", &settings.coordinate_gesture),
-        ("紧急停止手势", &settings.emergency_stop_gesture),
-    ] {
+    let mut gestures = Vec::new();
+    if let Some(trigger) = &settings.trigger_gesture {
+        gestures.push(("触发手势", trigger));
+    }
+    if let Some(coordinate) = &settings.coordinate_gesture {
+        gestures.push(("坐标采集手势", coordinate));
+    }
+    if let Some(toggle) = &settings.toggle_gesture {
+        gestures.push(("启停热键", toggle));
+    }
+    for (label, gesture) in gestures {
         if let InputGesture::Key { key, modifiers } = gesture
             && key_accelerator(key, modifiers) == monitor
         {
@@ -1907,7 +1924,7 @@ fn key_accelerator(key: &str, modifiers: &[InputModifier]) -> String {
 }
 
 fn coordinate_accelerator(settings: &MacroDispatchSettings) -> Option<String> {
-    let InputGesture::Key { key, modifiers } = &settings.coordinate_gesture else {
+    let InputGesture::Key { key, modifiers } = settings.coordinate_gesture.as_ref()? else {
         return None;
     };
     Some(key_accelerator(key, modifiers))

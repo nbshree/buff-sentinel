@@ -32,8 +32,11 @@ import type {
   BuffCapturePreview,
   MacroDispatchBranch,
   MacroDispatchSettings,
+  MacroDispatchState,
   MacroDispatchStateConfig,
-  NormalizedRect
+  MacroInputGesture,
+  NormalizedRect,
+  SaveMacroDispatchBranchRequest
 } from '../../lib/buff-sentinel-api'
 import { RegionSelector } from '../buff-assistant/RegionSelector'
 import { RegionEditorDialog } from '../buff-assistant/RegionEditorDialog'
@@ -129,6 +132,19 @@ export function MacroDispatchPage({
     }
   }
 
+  async function handleSaveBranch(
+    request: SaveMacroDispatchBranchRequest
+  ): Promise<MacroDispatchState> {
+    const nextState = await saveBranch(request)
+    if (!editingBranch && request.branchId) {
+      const savedBranch = nextState.config.states
+        .find((item) => item.id === request.stateId)
+        ?.branches.find((item) => item.id === request.branchId)
+      if (savedBranch) setEditingBranch(savedBranch)
+    }
+    return nextState
+  }
+
   function handleSearchRegionChange(region: NormalizedRect): void {
     setSearchRegion(region)
     if (state.config.states.some((stateConfig) => stateConfig.template)) {
@@ -157,13 +173,27 @@ export function MacroDispatchPage({
     setStateDialogOpen(true)
   }
 
-  function openAddBranch(stateId: string): void {
+  async function prepareBranchDialog(): Promise<boolean> {
+    if (!state.coordinateCaptureBranchId) return true
+    setLocalError(null)
+    try {
+      await stopCoordinateCapture()
+      return true
+    } catch (reason) {
+      setLocalError(toMessage(reason))
+      return false
+    }
+  }
+
+  async function openAddBranch(stateId: string): Promise<void> {
+    if (!(await prepareBranchDialog())) return
     setBranchStateId(stateId)
     setEditingBranch(null)
     setBranchDialogOpen(true)
   }
 
-  function openEditBranch(stateId: string, branch: MacroDispatchBranch): void {
+  async function openEditBranch(stateId: string, branch: MacroDispatchBranch): Promise<void> {
+    if (!(await prepareBranchDialog())) return
     setBranchStateId(stateId)
     setEditingBranch(branch)
     setBranchDialogOpen(true)
@@ -312,15 +342,15 @@ export function MacroDispatchPage({
             </div>
             <div>
               <dt>触发</dt>
-              <dd>{formatGesture(state.config.settings.triggerGesture)}</dd>
+              <dd>{formatOptionalGesture(state.config.settings.triggerGesture)}</dd>
             </div>
             <div>
               <dt>前置动作</dt>
-              <dd>{formatGesture(state.config.settings.preActionGesture)}</dd>
+              <dd>{formatOptionalGesture(state.config.settings.preActionGesture)}</dd>
             </div>
             <div>
-              <dt>停止</dt>
-              <dd>{formatGesture(state.config.settings.emergencyStopGesture)}</dd>
+              <dt>启停热键</dt>
+              <dd>{formatOptionalGesture(state.config.settings.toggleGesture)}</dd>
             </div>
           </dl>
         </section>
@@ -364,7 +394,7 @@ export function MacroDispatchPage({
           </header>
           <p>
             在“编辑分支宏”弹窗中点击“采集坐标”，移动鼠标后按
-            <strong> {formatGesture(state.config.settings.coordinateGesture)} </strong>
+            <strong> {formatOptionalGesture(state.config.settings.coordinateGesture)} </strong>
             记录当前屏幕坐标。
           </p>
         </section>
@@ -497,8 +527,9 @@ export function MacroDispatchPage({
         stateId={branchStateId}
         onCapturePreview={capturePreview}
         onOpenChange={setBranchDialogOpen}
-        onSave={saveBranch}
-        coordinateGestureLabel={formatGesture(state.config.settings.coordinateGesture)}
+        onSave={handleSaveBranch}
+        coordinateCaptureEnabled={Boolean(state.config.settings.coordinateGesture)}
+        coordinateGestureLabel={formatOptionalGesture(state.config.settings.coordinateGesture)}
         coordinateCaptureBranchId={state.coordinateCaptureBranchId}
         onStartCoordinateCapture={startCoordinateCapture}
         onStopCoordinateCapture={stopCoordinateCapture}
@@ -527,6 +558,7 @@ export function MacroDispatchPage({
           </DialogHeader>
           <div className="macro-settings-dialog__body">
             <GestureRecorder
+              allowClear
               id="macro-trigger-gesture"
               label="触发手势"
               value={settingsDraft.triggerGesture}
@@ -535,6 +567,7 @@ export function MacroDispatchPage({
               }
             />
             <GestureRecorder
+              allowClear
               id="macro-pre-action-gesture"
               label="前置宏动作"
               value={settingsDraft.preActionGesture}
@@ -543,6 +576,7 @@ export function MacroDispatchPage({
               }
             />
             <GestureRecorder
+              allowClear
               id="macro-coordinate-gesture"
               label="坐标采集手势"
               value={settingsDraft.coordinateGesture}
@@ -551,56 +585,53 @@ export function MacroDispatchPage({
               }
             />
             <GestureRecorder
-              id="macro-emergency-gesture"
-              label="紧急停止手势"
-              value={settingsDraft.emergencyStopGesture}
-              onChange={(emergencyStopGesture) =>
-                setSettingsDraft((current) => ({ ...current, emergencyStopGesture }))
+              allowClear
+              id="macro-toggle-gesture"
+              label="启停热键"
+              value={settingsDraft.toggleGesture}
+              onChange={(toggleGesture) =>
+                setSettingsDraft((current) => ({ ...current, toggleGesture }))
               }
             />
             <div className="macro-settings-grid">
               <label>
                 <span>前置动作后等待（毫秒）</span>
-                <Input
+                <BoundedNumberInput
                   max={5000}
                   min={0}
-                  type="number"
                   value={settingsDraft.triggerDelayMs}
-                  onChange={(event) =>
+                  onValueChange={(value) =>
                     setSettingsDraft((current) => ({
                       ...current,
-                      triggerDelayMs: Math.max(0, Number(event.target.value) || 0)
+                      triggerDelayMs: value
                     }))
                   }
                 />
               </label>
               <label>
                 <span>新状态默认阈值（%）</span>
-                <Input
+                <BoundedNumberInput
                   max={99}
                   min={50}
-                  type="number"
                   value={Math.round(settingsDraft.threshold * 100)}
-                  onChange={(event) =>
+                  onValueChange={(value) =>
                     setSettingsDraft((current) => ({
                       ...current,
-                      threshold: Math.min(99, Math.max(50, Number(event.target.value) || 50)) / 100
+                      threshold: value / 100
                     }))
                   }
                 />
               </label>
               <label>
                 <span>歧义安全差（%）</span>
-                <Input
+                <BoundedNumberInput
                   max={25}
                   min={0}
-                  type="number"
                   value={Math.round(settingsDraft.ambiguityMargin * 100)}
-                  onChange={(event) =>
+                  onValueChange={(value) =>
                     setSettingsDraft((current) => ({
                       ...current,
-                      ambiguityMargin:
-                        Math.min(25, Math.max(0, Number(event.target.value) || 0)) / 100
+                      ambiguityMargin: value / 100
                     }))
                   }
                 />
@@ -795,7 +826,6 @@ function lastMatchLabel(result: MacroDispatchController['state']['lastMatch']): 
     ambiguousState: '状态模板存在歧义',
     ambiguousBranch: '分支模板存在歧义',
     targetUnavailable: '目标窗口不可用',
-    emergencyStopped: '已紧急停止',
     error: '识别或执行失败'
   } as const
   return labels[result.outcome]
@@ -813,6 +843,62 @@ function lastMatchDescription(result: MacroDispatchController['state']['lastMatc
 
 function percent(value: number | null): string {
   return value === null ? '--' : `${(value * 100).toFixed(1)}%`
+}
+
+function formatOptionalGesture(gesture: MacroInputGesture | null): string {
+  return gesture ? formatGesture(gesture) : '未设置'
+}
+
+function BoundedNumberInput({
+  max,
+  min,
+  onValueChange,
+  value
+}: {
+  max: number
+  min: number
+  onValueChange: (value: number) => void
+  value: number
+}) {
+  const [draft, setDraft] = useState(String(value))
+  const [focused, setFocused] = useState(false)
+
+  useEffect(() => {
+    if (!focused) setDraft(String(value))
+  }, [focused, value])
+
+  function commit(): void {
+    const parsed = Number(draft)
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value))
+      return
+    }
+    const next = Math.min(max, Math.max(min, Math.round(parsed)))
+    setDraft(String(next))
+    onValueChange(next)
+  }
+
+  return (
+    <Input
+      max={max}
+      min={min}
+      step={1}
+      type="number"
+      value={draft}
+      onBlur={() => {
+        setFocused(false)
+        commit()
+      }}
+      onChange={(event) => setDraft(event.target.value)}
+      onFocus={() => setFocused(true)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          event.currentTarget.blur()
+        }
+      }}
+    />
+  )
 }
 
 function isActivityBusy(activity: MacroDispatchController['state']['activity']): boolean {

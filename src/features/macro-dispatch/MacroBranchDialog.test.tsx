@@ -1,9 +1,14 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { renderWithUiProviders } from '../../test/test-utils'
+import type { SaveMacroDispatchBranchRequest } from '../../lib/buff-sentinel-api'
 import { MacroBranchDialog } from './MacroBranchDialog'
+
+vi.mock('./MacroStateDialog', () => ({
+  cropImageDataUrl: vi.fn(async () => 'data:image/png;base64,Y3JvcHBlZA==')
+}))
 
 describe('MacroBranchDialog', () => {
   it('loads the persisted branch template before using the current preview', async () => {
@@ -116,6 +121,141 @@ describe('MacroBranchDialog', () => {
       onSave.mock.invocationCallOrder[0]
     )
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('waits for coordinate capture to stop before closing the branch dialog', async () => {
+    const user = userEvent.setup()
+    const getTemplate = vi.fn(async () => ({
+      imageDataUrl: 'data:image/png;base64,c2F2ZWQ=',
+      maskDataUrl: 'data:image/png;base64,bWFzaw==',
+      crop: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+    }))
+    const onOpenChange = vi.fn()
+    let resolveStop: (() => void) | undefined
+    const onStopCoordinateCapture = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStop = resolve
+        })
+    )
+    renderWithUiProviders(
+      <MacroBranchDialog
+        branch={{
+          id: 'branch-1',
+          name: '分支一',
+          enabled: true,
+          template: { id: 'branch-template', width: 32, height: 32 },
+          restoreCursor: true,
+          actions: []
+        }}
+        busy={false}
+        defaultRestoreCursor
+        getTemplate={getTemplate}
+        open
+        preview={null}
+        searchRegion={{ x: 0, y: 0, width: 1, height: 1 }}
+        stateId="state-1"
+        onCapturePreview={vi.fn(async () => {
+          throw new Error('should not capture preview')
+        })}
+        onOpenChange={onOpenChange}
+        onSave={vi.fn(async () => undefined)}
+        coordinateGestureLabel="Ctrl+Alt+Q"
+        coordinateCaptureBranchId="branch-1"
+        onStartCoordinateCapture={vi.fn(async () => undefined)}
+        onStopCoordinateCapture={onStopCoordinateCapture}
+      />
+    )
+
+    await waitFor(() => expect(getTemplate).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: '关闭' }))
+
+    expect(onStopCoordinateCapture).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await act(async () => resolveStop?.())
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it('stops a capture started from another branch before opening this branch', async () => {
+    const getTemplate = vi.fn(async () => ({
+      imageDataUrl: 'data:image/png;base64,c2F2ZWQ=',
+      maskDataUrl: 'data:image/png;base64,bWFzaw==',
+      crop: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+    }))
+    const onStopCoordinateCapture = vi.fn(async () => undefined)
+    renderWithUiProviders(
+      <MacroBranchDialog
+        branch={{
+          id: 'branch-1',
+          name: '分支一',
+          enabled: true,
+          template: { id: 'branch-template', width: 32, height: 32 },
+          restoreCursor: true,
+          actions: []
+        }}
+        busy={false}
+        defaultRestoreCursor
+        getTemplate={getTemplate}
+        open
+        preview={null}
+        searchRegion={{ x: 0, y: 0, width: 1, height: 1 }}
+        stateId="state-1"
+        onCapturePreview={vi.fn(async () => {
+          throw new Error('should not capture preview')
+        })}
+        onOpenChange={vi.fn()}
+        onSave={vi.fn(async () => undefined)}
+        coordinateGestureLabel="Ctrl+Alt+Q"
+        coordinateCaptureBranchId="branch-2"
+        onStartCoordinateCapture={vi.fn(async () => undefined)}
+        onStopCoordinateCapture={onStopCoordinateCapture}
+      />
+    )
+
+    await waitFor(() => expect(onStopCoordinateCapture).toHaveBeenCalledTimes(1))
+  })
+
+  it('stops capture when the parent closes the dialog', async () => {
+    const getTemplate = vi.fn(async () => ({
+      imageDataUrl: 'data:image/png;base64,c2F2ZWQ=',
+      maskDataUrl: 'data:image/png;base64,bWFzaw==',
+      crop: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+    }))
+    const onStopCoordinateCapture = vi.fn(async () => undefined)
+    const renderDialog = (open: boolean) => (
+      <MacroBranchDialog
+        branch={{
+          id: 'branch-1',
+          name: '分支一',
+          enabled: true,
+          template: { id: 'branch-template', width: 32, height: 32 },
+          restoreCursor: true,
+          actions: []
+        }}
+        busy={false}
+        defaultRestoreCursor
+        getTemplate={getTemplate}
+        open={open}
+        preview={null}
+        searchRegion={{ x: 0, y: 0, width: 1, height: 1 }}
+        stateId="state-1"
+        onCapturePreview={vi.fn(async () => {
+          throw new Error('should not capture preview')
+        })}
+        onOpenChange={vi.fn()}
+        onSave={vi.fn(async () => undefined)}
+        coordinateGestureLabel="Ctrl+Alt+Q"
+        coordinateCaptureBranchId="branch-1"
+        onStartCoordinateCapture={vi.fn(async () => undefined)}
+        onStopCoordinateCapture={onStopCoordinateCapture}
+      />
+    )
+    const { rerender } = renderWithUiProviders(renderDialog(true))
+
+    await waitFor(() => expect(getTemplate).toHaveBeenCalledTimes(1))
+    rerender(renderDialog(false))
+
+    await waitFor(() => expect(onStopCoordinateCapture).toHaveBeenCalledTimes(1))
   })
 
   it('keeps a refreshed preview instead of reloading the old branch template', async () => {
@@ -235,6 +375,85 @@ describe('MacroBranchDialog', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(onStartCoordinateCapture).toHaveBeenCalledWith('state-1', 'branch-1')
     expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('uses one generated branch id when saving a new branch for coordinate capture', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_request: SaveMacroDispatchBranchRequest) => undefined)
+    const onStartCoordinateCapture = vi.fn(async () => undefined)
+    renderWithUiProviders(
+      <MacroBranchDialog
+        branch={null}
+        busy={false}
+        defaultRestoreCursor
+        getTemplate={vi.fn(async () => {
+          throw new Error('should not load an existing template')
+        })}
+        open
+        preview={{
+          windowId: '1',
+          dataUrl: 'data:image/png;base64,cHJldmlldw==',
+          width: 1280,
+          height: 720,
+          target: {
+            processName: 'game.exe',
+            windowTitle: 'Game',
+            className: 'GameWindow',
+            referenceWidth: 1280,
+            referenceHeight: 720
+          }
+        }}
+        searchRegion={{ x: 0, y: 0, width: 1, height: 1 }}
+        stateId="state-1"
+        onCapturePreview={vi.fn(async () => {
+          throw new Error('should not recapture preview')
+        })}
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+        coordinateGestureLabel="Ctrl+Alt+Q"
+        coordinateCaptureBranchId={null}
+        onStartCoordinateCapture={onStartCoordinateCapture}
+        onStopCoordinateCapture={vi.fn(async () => undefined)}
+      />
+    )
+
+    await user.type(await screen.findByRole('textbox', { name: '分支名称' }), '新建分支')
+    const selector = await screen.findByRole('application', { name: '分支模板区域' })
+    vi.spyOn(selector, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 200,
+      top: 0,
+      right: 400,
+      bottom: 200,
+      left: 0,
+      toJSON: () => ({})
+    })
+    fireEvent.pointerDown(selector, {
+      button: 0,
+      clientX: 20,
+      clientY: 20,
+      detail: 1,
+      pointerId: 1
+    })
+    fireEvent.pointerMove(selector, { clientX: 180, clientY: 100, pointerId: 1 })
+    fireEvent.pointerUp(selector, {
+      button: 0,
+      clientX: 180,
+      clientY: 100,
+      detail: 1,
+      pointerId: 1
+    })
+
+    const captureButton = screen.getByRole('button', { name: '采集坐标' })
+    await waitFor(() => expect(captureButton).toBeEnabled())
+    await user.click(captureButton)
+
+    await waitFor(() => expect(onStartCoordinateCapture).toHaveBeenCalledTimes(1))
+    const savedBranchId = onSave.mock.calls[0][0].branchId
+    expect(savedBranchId).toMatch(/^branch-/)
+    expect(onStartCoordinateCapture).toHaveBeenCalledWith('state-1', savedBranchId)
   })
 
   it('shows screen coordinates when a capture appends an action', async () => {

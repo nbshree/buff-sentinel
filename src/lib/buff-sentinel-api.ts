@@ -240,13 +240,13 @@ export type MacroInputGesture =
 
 export type MacroDispatchSettings = {
   enabled: boolean
-  triggerGesture: MacroInputGesture
-  preActionGesture: MacroInputGesture
+  triggerGesture: MacroInputGesture | null
+  preActionGesture: MacroInputGesture | null
   triggerDelayMs: number
   threshold: number
   ambiguityMargin: number
-  coordinateGesture: MacroInputGesture
-  emergencyStopGesture: MacroInputGesture
+  coordinateGesture: MacroInputGesture | null
+  toggleGesture: MacroInputGesture | null
   restoreCursorDefault: boolean
 }
 
@@ -311,7 +311,6 @@ export type MacroMatchOutcome =
   | 'ambiguousState'
   | 'ambiguousBranch'
   | 'targetUnavailable'
-  | 'emergencyStopped'
   | 'error'
 
 export type MacroMatchResult = {
