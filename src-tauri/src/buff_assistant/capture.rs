@@ -44,8 +44,8 @@ pub struct SharedFrameBuffer {
 #[derive(Default)]
 struct SharedFrameBufferState {
     sequence: u64,
-    pending_request: bool,
-    latest: Option<CapturedImage>,
+    pending_request: Option<NormalizedRect>,
+    latest: Option<SharedFrame>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,25 +53,30 @@ pub struct SharedFrameRequest {
     after_sequence: u64,
 }
 
+#[derive(Clone)]
+pub struct SharedFrame {
+    pub image: CapturedImage,
+    pub source_width: u32,
+    pub source_height: u32,
+}
+
 impl SharedFrameBuffer {
-    pub fn request(&self) -> SharedFrameRequest {
+    pub fn request(&self, region: NormalizedRect) -> SharedFrameRequest {
         let (lock, _) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.pending_request = true;
+        state.pending_request = Some(region.sanitized());
         SharedFrameRequest {
             after_sequence: state.sequence,
         }
     }
 
-    pub fn take_request(&self) -> bool {
+    pub fn take_request(&self) -> Option<NormalizedRect> {
         let (lock, _) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pending = state.pending_request;
-        state.pending_request = false;
-        pending
+        state.pending_request.take()
     }
 
-    pub fn publish(&self, frame: CapturedImage) -> Option<CapturedImage> {
+    pub fn publish(&self, frame: SharedFrame) -> Option<SharedFrame> {
         let (lock, ready) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.sequence = state.sequence.saturating_add(1);
@@ -84,7 +89,7 @@ impl SharedFrameBuffer {
         &self,
         request: SharedFrameRequest,
         timeout: Duration,
-    ) -> Option<CapturedImage> {
+    ) -> Option<SharedFrame> {
         let deadline = Instant::now() + timeout;
         let (lock, ready) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -109,7 +114,7 @@ impl SharedFrameBuffer {
     pub fn clear(&self) {
         let (lock, ready) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.pending_request = false;
+        state.pending_request = None;
         state.latest = None;
         ready.notify_all();
     }
@@ -288,11 +293,22 @@ impl GraphicsCaptureApiHandler for RuntimeCaptureHandler {
             return Ok(());
         }
         self.last_enqueued_at = Instant::now();
-        if self.shared_frames.take_request() {
+        if let Some(region) = self.shared_frames.take_request() {
             let mut shared_image = std::mem::take(&mut self.shared_frame_buffer);
-            copy_frame_into(frame, None, &mut self.padding_buffer, &mut shared_image)?;
-            if let Some(previous) = self.shared_frames.publish(shared_image) {
-                self.shared_frame_buffer = previous;
+            let source_width = frame.width();
+            let source_height = frame.height();
+            copy_frame_into(
+                frame,
+                Some(region),
+                &mut self.padding_buffer,
+                &mut shared_image,
+            )?;
+            if let Some(previous) = self.shared_frames.publish(SharedFrame {
+                image: shared_image,
+                source_width,
+                source_height,
+            }) {
+                self.shared_frame_buffer = previous.image;
             }
         }
         let mut image = self.recycle_receiver.try_recv().unwrap_or_default();
@@ -683,19 +699,25 @@ mod tests {
     #[test]
     fn shared_frame_request_resolves_with_the_next_published_frame() {
         let buffer = SharedFrameBuffer::default();
-        let request = buffer.request();
-        assert!(buffer.take_request());
+        let region = TEST_REGION;
+        let request = buffer.request(region);
+        assert_eq!(buffer.take_request(), Some(region.sanitized()));
 
-        let frame = CapturedImage {
-            width: 320,
-            height: 180,
-            rgba: vec![0; 320 * 180 * 4],
+        let frame = SharedFrame {
+            image: CapturedImage {
+                width: 128,
+                height: 72,
+                rgba: vec![0; 128 * 72 * 4],
+            },
+            source_width: 320,
+            source_height: 180,
         };
         assert!(buffer.publish(frame).is_none());
 
         let resolved = buffer
             .wait_for_frame(request, Duration::from_millis(50))
             .expect("published frame");
-        assert_eq!((resolved.width, resolved.height), (320, 180));
+        assert_eq!((resolved.image.width, resolved.image.height), (128, 72));
+        assert_eq!((resolved.source_width, resolved.source_height), (320, 180));
     }
 }

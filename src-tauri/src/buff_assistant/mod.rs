@@ -26,8 +26,8 @@ use audio::{AudioEngine, ResolvedSoundSource};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use capture::{
     CapturePurpose, CapturedImage, RuntimeCaptureControl, RuntimeCaptureFlags, RuntimeDetection,
-    RuntimeListenerFlags, SharedFrameBuffer, SharedFrameRequest, capture_border_supported,
-    capture_snapshot, start_runtime_capture,
+    RuntimeListenerFlags, SharedFrame, SharedFrameBuffer, SharedFrameRequest,
+    capture_border_supported, capture_snapshot, start_runtime_capture,
 };
 use image::{DynamicImage, GrayImage, Luma, RgbaImage};
 pub use model::{
@@ -2148,7 +2148,10 @@ pub(crate) fn runtime_capture_active(app: &AppHandle) -> bool {
     )
 }
 
-pub(crate) fn request_shared_frame(app: &AppHandle) -> Option<SharedFrameRequest> {
+pub(crate) fn request_shared_frame(
+    app: &AppHandle,
+    region: NormalizedRect,
+) -> Option<SharedFrameRequest> {
     let state = app.state::<BuffAssistant>();
     let active = {
         let inner = state.lock();
@@ -2157,14 +2160,14 @@ pub(crate) fn request_shared_frame(app: &AppHandle) -> Option<SharedFrameRequest
             Some(CapturePurpose::Monitor | CapturePurpose::Test)
         )
     };
-    active.then(|| state.shared_frames.request())
+    active.then(|| state.shared_frames.request(region))
 }
 
 pub(crate) fn wait_for_shared_frame(
     app: &AppHandle,
     request: SharedFrameRequest,
     timeout: Duration,
-) -> Option<CapturedImage> {
+) -> Option<SharedFrame> {
     app.state::<BuffAssistant>()
         .shared_frames
         .wait_for_frame(request, timeout)

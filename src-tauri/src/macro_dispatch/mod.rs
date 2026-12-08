@@ -938,6 +938,18 @@ fn run_trigger(app: AppHandle, token: u64) {
         return;
     }
     let target = prepared.target.clone();
+    let search_region = match config.search_region {
+        Some(region) => region,
+        None => {
+            finish_with_outcome(
+                &app,
+                token,
+                MacroMatchResult::outcome(MatchOutcome::Error),
+                "智能宏搜索区域未配置".into(),
+            );
+            return;
+        }
+    };
     let Some((window, _candidate)) = windows::resolve_target(&target).unwrap_or(None) else {
         finish_with_outcome(
             &app,
@@ -956,18 +968,19 @@ fn run_trigger(app: AppHandle, token: u64) {
         );
         return;
     }
-    let mut recognition_frame = match capture_recognition_frame(&app, &target, show_border) {
-        Ok(frame) => frame,
-        Err(error) => {
-            finish_with_outcome(
-                &app,
-                token,
-                MacroMatchResult::outcome(MatchOutcome::Error),
-                error,
-            );
-            return;
-        }
-    };
+    let mut recognition_frame =
+        match capture_recognition_frame(&app, &target, search_region, show_border) {
+            Ok(frame) => frame,
+            Err(error) => {
+                finish_with_outcome(
+                    &app,
+                    token,
+                    MacroMatchResult::outcome(MatchOutcome::Error),
+                    error,
+                );
+                return;
+            }
+        };
     {
         let state = app.state::<MacroDispatch>();
         let mut inner = state.lock();
@@ -982,7 +995,7 @@ fn run_trigger(app: AppHandle, token: u64) {
     let retry_deadline = Instant::now() + SHARED_RECOGNITION_RETRY_WINDOW;
     let mut attempt = 1;
     let matched = loop {
-        match resolve_match(&app, &config, &prepared, &recognition_frame.image) {
+        match resolve_match(&app, &config, &prepared, &recognition_frame) {
             Ok(value) => break value,
             Err(outcome)
                 if recognition_frame.shared
@@ -1000,18 +1013,19 @@ fn run_trigger(app: AppHandle, token: u64) {
                 if !wait_for_token(&app, token, SHARED_RECOGNITION_RETRY_INTERVAL) {
                     return;
                 }
-                recognition_frame = match capture_recognition_frame(&app, &target, show_border) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        finish_with_outcome(
-                            &app,
-                            token,
-                            MacroMatchResult::outcome(MatchOutcome::Error),
-                            error,
-                        );
-                        return;
-                    }
-                };
+                recognition_frame =
+                    match capture_recognition_frame(&app, &target, search_region, show_border) {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            finish_with_outcome(
+                                &app,
+                                token,
+                                MacroMatchResult::outcome(MatchOutcome::Error),
+                                error,
+                            );
+                            return;
+                        }
+                    };
                 attempt += 1;
             }
             Err(outcome) => {
@@ -1211,14 +1225,20 @@ fn resolve_match(
     app: &AppHandle,
     config: &MacroDispatchConfig,
     prepared: &PreparedRecognition,
-    image: &CapturedImage,
+    frame: &RecognitionFrame,
 ) -> Result<(ScoredState, ScoredBranch), MatchOutcome> {
     let region = config.search_region.ok_or(MatchOutcome::Error)?;
+    let image = &frame.image;
     let gray = rgba_to_gray_with_buffer(image.width, image.height, &image.rgba, Vec::new())
         .map_err(|_| MatchOutcome::Error)?;
-    let (x, y, end_x, end_y) = region.pixel_bounds(gray.width(), gray.height());
-    let search = image::imageops::crop_imm(&gray, x, y, end_x - x, end_y - y).to_image();
-    let scale = capture_scale(image, &prepared.target).map_err(|_| MatchOutcome::Error)?;
+    let search = if frame.shared {
+        gray
+    } else {
+        let (x, y, end_x, end_y) = region.pixel_bounds(gray.width(), gray.height());
+        image::imageops::crop_imm(&gray, x, y, end_x - x, end_y - y).to_image()
+    };
+    let scale = scale_from_dimensions(frame.source_width, frame.source_height, &prepared.target)
+        .map_err(|_| MatchOutcome::Error)?;
     let bright_search = prepared
         .states
         .iter()
@@ -1298,14 +1318,17 @@ fn resolve_match(
 struct RecognitionFrame {
     image: CapturedImage,
     shared: bool,
+    source_width: u32,
+    source_height: u32,
 }
 
 fn capture_recognition_frame(
     app: &AppHandle,
     target: &BuffTarget,
+    search_region: NormalizedRect,
     show_border: bool,
 ) -> Result<RecognitionFrame, String> {
-    if let Some(request) = buff_assistant::request_shared_frame(app) {
+    if let Some(request) = buff_assistant::request_shared_frame(app, search_region) {
         append_log(
             app,
             format!(
@@ -1315,19 +1338,23 @@ fn capture_recognition_frame(
         );
         let started = Instant::now();
         match buff_assistant::wait_for_shared_frame(app, request, SHARED_FRAME_WAIT_TIMEOUT) {
-            Some(image) => {
+            Some(frame) => {
                 append_log(
                     app,
                     format!(
-                        "已复用共享识别帧：{}×{}，等待 {} ms",
-                        image.width,
-                        image.height,
+                        "已复用共享识别帧：区域 {}×{}，完整帧 {}×{}，等待 {} ms",
+                        frame.image.width,
+                        frame.image.height,
+                        frame.source_width,
+                        frame.source_height,
                         started.elapsed().as_millis()
                     ),
                 );
                 return Ok(RecognitionFrame {
-                    image,
+                    image: frame.image,
                     shared: true,
+                    source_width: frame.source_width,
+                    source_height: frame.source_height,
                 });
             }
             None if buff_assistant::runtime_capture_active(app) => {
@@ -1362,6 +1389,8 @@ fn capture_recognition_frame(
         ),
     );
     Ok(RecognitionFrame {
+        source_width: image.width,
+        source_height: image.height,
         image,
         shared: false,
     })
@@ -1772,10 +1801,6 @@ fn scale_template(
         BuffMatchMode::Pixel => Ok(template.scaled(scale)),
         BuffMatchMode::BrightText => template.bright_text_scaled(scale),
     }
-}
-
-fn capture_scale(image: &CapturedImage, target: &BuffTarget) -> Result<f32, String> {
-    scale_from_dimensions(image.width, image.height, target)
 }
 
 fn scale_from_dimensions(width: u32, height: u32, target: &BuffTarget) -> Result<f32, String> {
