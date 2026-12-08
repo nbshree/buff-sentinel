@@ -60,6 +60,7 @@ struct RuntimeData {
     storage_directory: PathBuf,
     preview: Option<StoredPreview>,
     coordinate_capture_branch_id: Option<String>,
+    registered_coordinate_accelerator: Option<String>,
     last_match: Option<MacroMatchResult>,
     last_error: Option<String>,
     hotkey_errors: Vec<String>,
@@ -89,6 +90,7 @@ impl MacroDispatch {
                     storage_directory: directory,
                     preview: None,
                     coordinate_capture_branch_id: None,
+                    registered_coordinate_accelerator: None,
                     last_match: None,
                     last_error: None,
                     hotkey_errors: Vec::new(),
@@ -239,6 +241,7 @@ pub fn save_macro_dispatch_settings(
     let stopped = before_enabled && !next_config.settings.enabled;
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         inner.config = next_config;
         if stopped {
             stop_run_locked(&mut inner);
@@ -274,6 +277,7 @@ pub fn update_macro_dispatch_search_region(
     let directory = state.lock().storage_directory.clone();
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         inner.config.search_region = Some(search_region.sanitized());
         storage::save_config(&directory, &inner.config)?;
         inner.last_error = None;
@@ -323,6 +327,7 @@ pub fn save_macro_dispatch_state(
     };
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         let id = request.state_id.unwrap_or_else(|| create_id("state"));
         let existing_index = inner.config.states.iter().position(|item| item.id == id);
         if existing_index.is_none() && inner.config.states.len() >= model::MAX_STATES {
@@ -424,6 +429,7 @@ pub fn save_macro_dispatch_branch(
     };
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         let state_index = inner
             .config
             .states
@@ -510,6 +516,7 @@ pub fn delete_macro_dispatch_state(
     let directory = state.lock().storage_directory.clone();
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         let index = inner
             .config
             .states
@@ -525,7 +532,6 @@ pub fn delete_macro_dispatch_state(
                 let _ = buff_storage::delete_template(&directory, &template);
             }
         }
-        inner.coordinate_capture_branch_id = None;
         inner.config.settings.enabled = false;
         inner.activity = MacroActivity::Disabled;
         storage::save_config(&directory, &inner.config)?;
@@ -547,6 +553,7 @@ pub fn delete_macro_dispatch_branch(
     let directory = state.lock().storage_directory.clone();
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         let state_config = inner
             .config
             .states
@@ -561,9 +568,6 @@ pub fn delete_macro_dispatch_branch(
         let removed = state_config.branches.remove(index);
         if let Some(template) = removed.template {
             let _ = buff_storage::delete_template(&directory, &template);
-        }
-        if inner.coordinate_capture_branch_id.as_deref() == Some(branch_id.as_str()) {
-            inner.coordinate_capture_branch_id = None;
         }
         inner.config.settings.enabled = false;
         inner.activity = MacroActivity::Disabled;
@@ -619,6 +623,29 @@ pub fn set_macro_dispatch_enabled(
     set_enabled_internal(&app, enabled)
 }
 
+fn clear_coordinate_capture_state_locked(inner: &mut RuntimeData) -> Option<String> {
+    inner.coordinate_capture_branch_id = None;
+    inner.registered_coordinate_accelerator.take()
+}
+
+fn record_coordinate_unregister_error_locked(
+    inner: &mut RuntimeData,
+    accelerator: &str,
+    error: &str,
+) {
+    let message = format!("注销坐标采集快捷键 {accelerator} 失败：{error}");
+    inner.hotkey_errors.push(message.clone());
+    push_log_locked(inner, message);
+}
+
+fn clear_coordinate_capture_locked(app: &AppHandle, inner: &mut RuntimeData) {
+    if let Some(accelerator) = clear_coordinate_capture_state_locked(inner)
+        && let Err(error) = app.global_shortcut().unregister(accelerator.as_str())
+    {
+        record_coordinate_unregister_error_locked(inner, &accelerator, &error.to_string());
+    }
+}
+
 #[tauri::command]
 pub fn start_macro_coordinate_capture(
     app: AppHandle,
@@ -639,6 +666,10 @@ pub fn start_macro_coordinate_capture(
     if !exists {
         return Err("目标分支不存在".into());
     }
+    {
+        let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
+    }
     if let Some(accelerator) = &accelerator {
         app.global_shortcut()
             .register(accelerator.as_str())
@@ -647,6 +678,7 @@ pub fn start_macro_coordinate_capture(
     let snapshot = {
         let mut inner = state.lock();
         inner.coordinate_capture_branch_id = Some(branch_id);
+        inner.registered_coordinate_accelerator = accelerator;
         let hint = format!(
             "坐标采集中：移动鼠标后按 {} 记录屏幕坐标",
             input::gesture_label(&inner.config.settings.coordinate_gesture)
@@ -663,16 +695,9 @@ pub fn stop_macro_coordinate_capture(
     app: AppHandle,
     state: State<'_, MacroDispatch>,
 ) -> MacroDispatchStateSnapshot {
-    let accelerator = {
-        let inner = state.lock();
-        coordinate_accelerator(&inner.config.settings)
-    };
-    if let Some(accelerator) = accelerator {
-        let _ = app.global_shortcut().unregister(accelerator.as_str());
-    }
     let snapshot = {
         let mut inner = state.lock();
-        inner.coordinate_capture_branch_id = None;
+        clear_coordinate_capture_locked(&app, &mut inner);
         push_log_locked(&mut inner, "已停止坐标采集");
         snapshot_from_runtime(&app, &inner)
     };
@@ -690,10 +715,10 @@ pub fn reset_macro_dispatch_config(
     storage::reset_data(&directory)?;
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(&app, &mut inner);
         inner.config = MacroDispatchConfig::default();
         inner.activity = MacroActivity::Disabled;
         inner.preview = None;
-        inner.coordinate_capture_branch_id = None;
         inner.last_match = None;
         inner.last_error = None;
         inner.logs.clear();
@@ -731,6 +756,7 @@ pub(crate) fn set_enabled_internal(
     storage::save_config(&directory, &config)?;
     let snapshot = {
         let mut inner = state.lock();
+        clear_coordinate_capture_locked(app, &mut inner);
         inner.config = config;
         if enabled {
             inner.activity = MacroActivity::Ready;
@@ -1045,6 +1071,17 @@ fn run_trigger(app: AppHandle, token: u64) {
         branch_confidence: Some(branch.confidence),
         matched_at_unix_ms: now_millis(),
     };
+    let branch_config = config
+        .states
+        .iter()
+        .find(|item| item.id == state_config.id)
+        .and_then(|item| item.branches.iter().find(|item| item.id == branch.id));
+    let actions = branch_config
+        .map(|item| item.actions.clone())
+        .unwrap_or_default();
+    let restore_cursor = branch_config
+        .map(|item| item.restore_cursor)
+        .unwrap_or(true);
     let cursor_origin = input::get_cursor_position().ok();
     {
         let state = app.state::<MacroDispatch>();
@@ -1054,7 +1091,7 @@ fn run_trigger(app: AppHandle, token: u64) {
         }
         inner.activity = MacroActivity::Executing;
         inner.last_match = Some(result.clone());
-        inner.run_cursor_origin = cursor_origin;
+        inner.run_cursor_origin = if restore_cursor { cursor_origin } else { None };
         let snapshot = snapshot_from_runtime(&app, &inner);
         drop(inner);
         emit_state(&app, snapshot);
@@ -1069,25 +1106,9 @@ fn run_trigger(app: AppHandle, token: u64) {
             branch.confidence * 100.0
         ),
     );
-    let actions = config
-        .states
-        .iter()
-        .find(|item| item.id == state_config.id)
-        .and_then(|item| item.branches.iter().find(|item| item.id == branch.id))
-        .map(|item| item.actions.clone())
-        .unwrap_or_default();
-    let restore_cursor = config
-        .states
-        .iter()
-        .find(|item| item.id == state_config.id)
-        .and_then(|item| item.branches.iter().find(|item| item.id == branch.id))
-        .map(|item| item.restore_cursor)
-        .unwrap_or(true);
     let execution = execute_actions(&app, token, &actions);
     let restore_result = if restore_cursor {
-        cursor_origin
-            .ok_or_else(|| "未记录触发前鼠标位置".to_string())
-            .and_then(|(x, y)| input::move_cursor(x, y))
+        restore_cursor_for_run(&app, token, cursor_origin)
     } else {
         Ok(())
     };
@@ -1456,6 +1477,23 @@ fn choose_candidate<T: Scored + Clone>(
     Ok(best.clone())
 }
 
+fn restore_cursor_for_run(
+    app: &AppHandle,
+    token: u64,
+    cursor_origin: Option<(i32, i32)>,
+) -> Result<(), String> {
+    let state = app.state::<MacroDispatch>();
+    let mut inner = state.lock();
+    if finalization_decision(inner.run_token, token) == RunFinalization::DeniedStale {
+        return Ok(());
+    }
+    let result = cursor_origin
+        .ok_or_else(|| "未记录触发前鼠标位置".to_string())
+        .and_then(|(x, y)| input::move_cursor(x, y));
+    inner.run_cursor_origin = None;
+    result
+}
+
 fn execute_actions(app: &AppHandle, token: u64, actions: &[MacroAction]) -> Result<(), String> {
     for action in actions.iter().filter(|action| action.enabled) {
         if !run_is_active(app, token) {
@@ -1547,7 +1585,7 @@ fn capture_coordinate(app: &AppHandle) -> Result<(), String> {
             }
         }
         if !found {
-            inner.coordinate_capture_branch_id = None;
+            clear_coordinate_capture_locked(app, &mut inner);
             return Err("坐标采集目标分支已不存在".into());
         }
         storage::save_config(&directory, &inner.config)?;
@@ -1583,7 +1621,7 @@ fn finish_success(app: &AppHandle, token: u64) {
     let state = app.state::<MacroDispatch>();
     let snapshot = {
         let mut inner = state.lock();
-        if inner.run_token != token {
+        if finalization_decision(inner.run_token, token) == RunFinalization::DeniedStale {
             return;
         }
         inner.run_token = inner.run_token.wrapping_add(1);
@@ -1600,13 +1638,13 @@ fn finish_success(app: &AppHandle, token: u64) {
 }
 
 fn finish_with_outcome(app: &AppHandle, token: u64, result: MacroMatchResult, message: String) {
-    input::release_safety();
     let state = app.state::<MacroDispatch>();
     let snapshot = {
         let mut inner = state.lock();
-        if inner.run_token != token {
+        if finalization_decision(inner.run_token, token) == RunFinalization::DeniedStale {
             return;
         }
+        input::release_safety();
         if let Some((x, y)) = inner.run_cursor_origin.take() {
             let _ = input::move_cursor(x, y);
         }
@@ -1669,6 +1707,20 @@ fn run_is_active(app: &AppHandle, token: u64) -> bool {
     let state = app.state::<MacroDispatch>();
     let inner = state.lock();
     inner.run_token == token && inner.config.settings.enabled
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunFinalization {
+    Allowed,
+    DeniedStale,
+}
+
+fn finalization_decision(current_token: u64, expected_token: u64) -> RunFinalization {
+    if current_token == expected_token {
+        RunFinalization::Allowed
+    } else {
+        RunFinalization::DeniedStale
+    }
 }
 
 fn is_busy(activity: MacroActivity) -> bool {
@@ -1956,6 +2008,23 @@ mod tests {
         std::env::temp_dir().join(format!("macro-dispatch-mask-{nonce}"))
     }
 
+    fn runtime_data() -> RuntimeData {
+        RuntimeData {
+            config: MacroDispatchConfig::default(),
+            activity: MacroActivity::Disabled,
+            storage_directory: test_directory(),
+            preview: None,
+            coordinate_capture_branch_id: None,
+            registered_coordinate_accelerator: None,
+            last_match: None,
+            last_error: None,
+            hotkey_errors: Vec::new(),
+            logs: Vec::new(),
+            run_token: 0,
+            run_cursor_origin: None,
+        }
+    }
+
     #[test]
     fn stopping_an_idle_macro_does_not_request_synthetic_input_release() {
         assert!(!is_busy(MacroActivity::Disabled));
@@ -1965,6 +2034,41 @@ mod tests {
         assert!(is_busy(MacroActivity::Capturing));
         assert!(is_busy(MacroActivity::Matching));
         assert!(is_busy(MacroActivity::Executing));
+    }
+
+    #[test]
+    fn clearing_coordinate_capture_drops_the_arm_and_registered_accelerator() {
+        let mut inner = runtime_data();
+        inner.coordinate_capture_branch_id = Some("branch-1".into());
+        inner.registered_coordinate_accelerator = Some("ctrl+alt+q".into());
+
+        let accelerator = clear_coordinate_capture_state_locked(&mut inner);
+
+        assert_eq!(accelerator.as_deref(), Some("ctrl+alt+q"));
+        assert!(inner.coordinate_capture_branch_id.is_none());
+        assert!(inner.registered_coordinate_accelerator.is_none());
+    }
+
+    #[test]
+    fn coordinate_unregister_failures_are_visible_in_status_and_logs() {
+        let mut inner = runtime_data();
+        record_coordinate_unregister_error_locked(
+            &mut inner,
+            "ctrl+alt+q",
+            "shortcut is not registered",
+        );
+
+        assert_eq!(
+            inner.hotkey_errors,
+            vec!["注销坐标采集快捷键 ctrl+alt+q 失败：shortcut is not registered"]
+        );
+        assert_eq!(inner.logs, inner.hotkey_errors);
+    }
+
+    #[test]
+    fn stale_run_tokens_are_denied_finalization_side_effects() {
+        assert_eq!(finalization_decision(8, 7), RunFinalization::DeniedStale);
+        assert_eq!(finalization_decision(8, 8), RunFinalization::Allowed);
     }
 
     #[test]

@@ -68,6 +68,56 @@ describe('MacroBranchDialog', () => {
     )
   })
 
+  it('stops coordinate capture before saving and closing the branch', async () => {
+    const user = userEvent.setup()
+    const getTemplate = vi.fn(async () => ({
+      imageDataUrl: 'data:image/png;base64,c2F2ZWQ=',
+      maskDataUrl: 'data:image/png;base64,bWFzaw==',
+      crop: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }
+    }))
+    const onSave = vi.fn(async () => undefined)
+    const onStopCoordinateCapture = vi.fn(async () => undefined)
+    const onOpenChange = vi.fn()
+    renderWithUiProviders(
+      <MacroBranchDialog
+        branch={{
+          id: 'branch-1',
+          name: '分支一',
+          enabled: true,
+          template: { id: 'branch-template', width: 32, height: 32 },
+          restoreCursor: true,
+          actions: []
+        }}
+        busy={false}
+        defaultRestoreCursor
+        getTemplate={getTemplate}
+        open
+        preview={null}
+        searchRegion={{ x: 0, y: 0, width: 1, height: 1 }}
+        stateId="state-1"
+        onCapturePreview={vi.fn(async () => {
+          throw new Error('should not capture preview')
+        })}
+        onOpenChange={onOpenChange}
+        onSave={onSave}
+        coordinateGestureLabel="Ctrl+Alt+Q"
+        coordinateCaptureBranchId="branch-1"
+        onStartCoordinateCapture={vi.fn(async () => undefined)}
+        onStopCoordinateCapture={onStopCoordinateCapture}
+      />
+    )
+
+    await waitFor(() => expect(getTemplate).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: '保存分支' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onStopCoordinateCapture).toHaveBeenCalledTimes(1)
+    expect(onStopCoordinateCapture.mock.invocationCallOrder[0]).toBeLessThan(
+      onSave.mock.invocationCallOrder[0]
+    )
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('keeps a refreshed preview instead of reloading the old branch template', async () => {
     const user = userEvent.setup()
     const getTemplate = vi.fn(async () => ({

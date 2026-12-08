@@ -169,6 +169,14 @@ export function MacroBranchDialog({
   }
 
   async function save(): Promise<void> {
+    if (capturingCoordinates) {
+      try {
+        await onStopCoordinateCapture()
+      } catch (reason) {
+        setError(toMessage(reason))
+        return
+      }
+    }
     await persistBranch(true)
   }
 
