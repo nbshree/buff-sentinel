@@ -43,6 +43,10 @@ pub use model::{
 
 const STATE_EVENT: &str = "macro-dispatch-state";
 const MATCH_EVENT: &str = "macro-dispatch-match";
+const SHARED_FRAME_WAIT_TIMEOUT: Duration = Duration::from_millis(800);
+const SHARED_RECOGNITION_RETRY_WINDOW: Duration = Duration::from_millis(650);
+const SHARED_RECOGNITION_RETRY_INTERVAL: Duration = Duration::from_millis(120);
+const MAX_SHARED_RECOGNITION_ATTEMPTS: u32 = 5;
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct StoredPreview {
@@ -952,8 +956,8 @@ fn run_trigger(app: AppHandle, token: u64) {
         );
         return;
     }
-    let image = match capture_snapshot(window, show_border) {
-        Ok(outcome) => outcome.value,
+    let mut recognition_frame = match capture_recognition_frame(&app, &target, show_border) {
+        Ok(frame) => frame,
         Err(error) => {
             finish_with_outcome(
                 &app,
@@ -975,11 +979,45 @@ fn run_trigger(app: AppHandle, token: u64) {
         drop(inner);
         emit_state(&app, snapshot);
     }
-    let matched = match resolve_match(&config, &prepared, &image) {
-        Ok(value) => value,
-        Err(outcome) => {
-            finish_with_match(&app, token, MacroMatchResult::outcome(outcome));
-            return;
+    let retry_deadline = Instant::now() + SHARED_RECOGNITION_RETRY_WINDOW;
+    let mut attempt = 1;
+    let matched = loop {
+        match resolve_match(&app, &config, &prepared, &recognition_frame.image) {
+            Ok(value) => break value,
+            Err(outcome)
+                if recognition_frame.shared
+                    && retryable_recognition_miss(outcome)
+                    && attempt < MAX_SHARED_RECOGNITION_ATTEMPTS
+                    && Instant::now() < retry_deadline =>
+            {
+                append_log(
+                    &app,
+                    format!(
+                        "第 {attempt} 次共享帧识别未命中，等待 {} ms 后重新取帧",
+                        SHARED_RECOGNITION_RETRY_INTERVAL.as_millis()
+                    ),
+                );
+                if !wait_for_token(&app, token, SHARED_RECOGNITION_RETRY_INTERVAL) {
+                    return;
+                }
+                recognition_frame = match capture_recognition_frame(&app, &target, show_border) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        finish_with_outcome(
+                            &app,
+                            token,
+                            MacroMatchResult::outcome(MatchOutcome::Error),
+                            error,
+                        );
+                        return;
+                    }
+                };
+                attempt += 1;
+            }
+            Err(outcome) => {
+                finish_with_match(&app, token, MacroMatchResult::outcome(outcome));
+                return;
+            }
         }
     };
     let (state_config, branch) = matched;
@@ -1170,6 +1208,7 @@ fn prepare_recognition(
 }
 
 fn resolve_match(
+    app: &AppHandle,
     config: &MacroDispatchConfig,
     prepared: &PreparedRecognition,
     image: &CapturedImage,
@@ -1205,6 +1244,12 @@ fn resolve_match(
             match_mode: state.match_mode,
         });
     }
+    let state_scores = states
+        .iter()
+        .map(|state| format!("{} {:.1}%", state.name, state.confidence * 100.0))
+        .collect::<Vec<_>>()
+        .join("，");
+    append_log(app, format!("状态模板得分：{state_scores}"));
     let state = choose_candidate(states, config.settings.ambiguity_margin)?;
     let prepared_state = prepared
         .states
@@ -1230,6 +1275,15 @@ fn resolve_match(
             threshold: prepared_state.threshold,
         });
     }
+    let branch_scores = branches
+        .iter()
+        .map(|branch| format!("{} {:.1}%", branch.name, branch.confidence * 100.0))
+        .collect::<Vec<_>>()
+        .join("，");
+    append_log(
+        app,
+        format!("状态“{}”的分支模板得分：{branch_scores}", state.name),
+    );
     let branch =
         choose_candidate(branches, config.settings.ambiguity_margin).map_err(|outcome| {
             match outcome {
@@ -1239,6 +1293,88 @@ fn resolve_match(
             }
         })?;
     Ok((state, branch))
+}
+
+struct RecognitionFrame {
+    image: CapturedImage,
+    shared: bool,
+}
+
+fn capture_recognition_frame(
+    app: &AppHandle,
+    target: &BuffTarget,
+    show_border: bool,
+) -> Result<RecognitionFrame, String> {
+    if let Some(request) = buff_assistant::request_shared_frame(app) {
+        append_log(
+            app,
+            format!(
+                "Buff 捕获运行中，正在请求共享识别帧（最长等待 {} ms）",
+                SHARED_FRAME_WAIT_TIMEOUT.as_millis()
+            ),
+        );
+        let started = Instant::now();
+        match buff_assistant::wait_for_shared_frame(app, request, SHARED_FRAME_WAIT_TIMEOUT) {
+            Some(image) => {
+                append_log(
+                    app,
+                    format!(
+                        "已复用共享识别帧：{}×{}，等待 {} ms",
+                        image.width,
+                        image.height,
+                        started.elapsed().as_millis()
+                    ),
+                );
+                return Ok(RecognitionFrame {
+                    image,
+                    shared: true,
+                });
+            }
+            None if buff_assistant::runtime_capture_active(app) => {
+                return Err(format!(
+                    "等待共享识别帧超时（{} ms）；为避免双路捕获导致画面失真，未启动独立快照",
+                    SHARED_FRAME_WAIT_TIMEOUT.as_millis()
+                ));
+            }
+            None => {
+                append_log(app, "共享捕获已停止，改用独立识别快照");
+            }
+        }
+    } else {
+        append_log(app, "Buff 捕获未运行，使用独立识别快照");
+    }
+
+    let Some((window, _candidate)) = windows::resolve_target(target).unwrap_or(None) else {
+        return Err("共享游戏窗口已经关闭".into());
+    };
+    if !windows::is_window_ready(window) {
+        return Err("游戏窗口已最小化或不可见".into());
+    }
+    let started = Instant::now();
+    let image = capture_snapshot(window, show_border)?.value;
+    append_log(
+        app,
+        format!(
+            "独立识别快照完成：{}×{}，耗时 {} ms",
+            image.width,
+            image.height,
+            started.elapsed().as_millis()
+        ),
+    );
+    Ok(RecognitionFrame {
+        image,
+        shared: false,
+    })
+}
+
+fn retryable_recognition_miss(outcome: MatchOutcome) -> bool {
+    matches!(
+        outcome,
+        MatchOutcome::StateMiss
+            | MatchOutcome::BranchMiss
+            | MatchOutcome::AmbiguousState
+            | MatchOutcome::AmbiguousBranch
+    )
 }
 
 trait Scored {

@@ -26,7 +26,8 @@ use audio::{AudioEngine, ResolvedSoundSource};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use capture::{
     CapturePurpose, CapturedImage, RuntimeCaptureControl, RuntimeCaptureFlags, RuntimeDetection,
-    RuntimeListenerFlags, capture_border_supported, capture_snapshot, start_runtime_capture,
+    RuntimeListenerFlags, SharedFrameBuffer, SharedFrameRequest, capture_border_supported,
+    capture_snapshot, start_runtime_capture,
 };
 use image::{DynamicImage, GrayImage, Luma, RgbaImage};
 pub use model::{
@@ -233,6 +234,7 @@ impl ListenerRuntime {
 pub struct BuffAssistant {
     inner: Mutex<RuntimeData>,
     audio: AudioEngine,
+    shared_frames: SharedFrameBuffer,
 }
 
 impl BuffAssistant {
@@ -280,6 +282,7 @@ impl BuffAssistant {
                     overlay_window: OverlayWindowCache::default(),
                 }),
                 audio,
+                shared_frames: SharedFrameBuffer::default(),
             },
             notices,
         ))
@@ -1685,6 +1688,7 @@ fn capture_flags(
     listener_id: Option<&str>,
 ) -> Result<(RuntimeCaptureFlags, BuffAssistantConfig), String> {
     let state = app.state::<BuffAssistant>();
+    let shared_frames = state.shared_frames.clone();
     let inner = state.lock();
     let target = inner
         .config
@@ -1728,6 +1732,7 @@ fn capture_flags(
             reference_width: target.reference_width,
             reference_height: target.reference_height,
             show_system_border: inner.config.settings.capture.show_system_border,
+            shared_frames,
         },
         inner.config.clone(),
     ))
@@ -2132,6 +2137,37 @@ pub fn handle_monitor_hotkey_pressed(app: &AppHandle) {
 
 pub(crate) fn shared_target(app: &AppHandle) -> Option<BuffTarget> {
     app.state::<BuffAssistant>().lock().config.target.clone()
+}
+
+pub(crate) fn runtime_capture_active(app: &AppHandle) -> bool {
+    let state = app.state::<BuffAssistant>();
+    let inner = state.lock();
+    matches!(
+        inner.capture_purpose,
+        Some(CapturePurpose::Monitor | CapturePurpose::Test)
+    )
+}
+
+pub(crate) fn request_shared_frame(app: &AppHandle) -> Option<SharedFrameRequest> {
+    let state = app.state::<BuffAssistant>();
+    let active = {
+        let inner = state.lock();
+        matches!(
+            inner.capture_purpose,
+            Some(CapturePurpose::Monitor | CapturePurpose::Test)
+        )
+    };
+    active.then(|| state.shared_frames.request())
+}
+
+pub(crate) fn wait_for_shared_frame(
+    app: &AppHandle,
+    request: SharedFrameRequest,
+    timeout: Duration,
+) -> Option<CapturedImage> {
+    app.state::<BuffAssistant>()
+        .shared_frames
+        .wait_for_frame(request, timeout)
 }
 
 pub(crate) fn shared_capture_border_setting(app: &AppHandle) -> bool {

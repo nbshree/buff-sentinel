@@ -1,5 +1,8 @@
 use std::{
-    sync::mpsc::{self, Sender},
+    sync::{
+        Arc, Condvar, Mutex,
+        mpsc::{self, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +34,85 @@ pub struct CapturedImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Default)]
+pub struct SharedFrameBuffer {
+    state: Arc<(Mutex<SharedFrameBufferState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct SharedFrameBufferState {
+    sequence: u64,
+    pending_request: bool,
+    latest: Option<CapturedImage>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SharedFrameRequest {
+    after_sequence: u64,
+}
+
+impl SharedFrameBuffer {
+    pub fn request(&self) -> SharedFrameRequest {
+        let (lock, _) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending_request = true;
+        SharedFrameRequest {
+            after_sequence: state.sequence,
+        }
+    }
+
+    pub fn take_request(&self) -> bool {
+        let (lock, _) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pending = state.pending_request;
+        state.pending_request = false;
+        pending
+    }
+
+    pub fn publish(&self, frame: CapturedImage) -> Option<CapturedImage> {
+        let (lock, ready) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.sequence = state.sequence.saturating_add(1);
+        let previous = state.latest.replace(frame);
+        ready.notify_all();
+        previous
+    }
+
+    pub fn wait_for_frame(
+        &self,
+        request: SharedFrameRequest,
+        timeout: Duration,
+    ) -> Option<CapturedImage> {
+        let deadline = Instant::now() + timeout;
+        let (lock, ready) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if state.sequence > request.after_sequence {
+                return state.latest.clone();
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, wait_result) = ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            if wait_result.timed_out() && state.sequence <= request.after_sequence {
+                return None;
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        let (lock, ready) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending_request = false;
+        state.latest = None;
+        ready.notify_all();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +175,7 @@ pub struct RuntimeCaptureFlags {
     pub reference_width: u32,
     pub reference_height: u32,
     pub show_system_border: bool,
+    pub shared_frames: SharedFrameBuffer,
 }
 
 #[derive(Clone)]
@@ -118,6 +201,8 @@ pub struct RuntimeCaptureHandler {
     discard_receiver: Receiver<RuntimeFrame>,
     recycle_sender: FrameSender<CapturedImage>,
     recycle_receiver: Receiver<CapturedImage>,
+    shared_frames: SharedFrameBuffer,
+    shared_frame_buffer: CapturedImage,
     padding_buffer: Vec<u8>,
     region: NormalizedRect,
     app: AppHandle,
@@ -160,6 +245,8 @@ impl GraphicsCaptureApiHandler for RuntimeCaptureHandler {
         let region = ctx.flags.region;
         let app = ctx.flags.app.clone();
         let purpose = ctx.flags.purpose;
+        let shared_frames = ctx.flags.shared_frames.clone();
+        shared_frames.clear();
         let minimum_frame_interval = Duration::from_millis(83);
         let mut processor = RuntimeCaptureProcessor::new(ctx.flags);
         thread::spawn(move || {
@@ -181,6 +268,8 @@ impl GraphicsCaptureApiHandler for RuntimeCaptureHandler {
             discard_receiver,
             recycle_sender,
             recycle_receiver,
+            shared_frames,
+            shared_frame_buffer: CapturedImage::default(),
             padding_buffer: Vec::new(),
             region,
             app,
@@ -199,6 +288,13 @@ impl GraphicsCaptureApiHandler for RuntimeCaptureHandler {
             return Ok(());
         }
         self.last_enqueued_at = Instant::now();
+        if self.shared_frames.take_request() {
+            let mut shared_image = std::mem::take(&mut self.shared_frame_buffer);
+            copy_frame_into(frame, None, &mut self.padding_buffer, &mut shared_image)?;
+            if let Some(previous) = self.shared_frames.publish(shared_image) {
+                self.shared_frame_buffer = previous;
+            }
+        }
         let mut image = self.recycle_receiver.try_recv().unwrap_or_default();
         copy_frame_into(
             frame,
@@ -582,5 +678,24 @@ mod tests {
     #[test]
     fn reference_scale_rejects_a_real_aspect_ratio_change() {
         assert!(reference_scale(1280, 1024, 1920, 1080, TEST_REGION).is_err());
+    }
+
+    #[test]
+    fn shared_frame_request_resolves_with_the_next_published_frame() {
+        let buffer = SharedFrameBuffer::default();
+        let request = buffer.request();
+        assert!(buffer.take_request());
+
+        let frame = CapturedImage {
+            width: 320,
+            height: 180,
+            rgba: vec![0; 320 * 180 * 4],
+        };
+        assert!(buffer.publish(frame).is_none());
+
+        let resolved = buffer
+            .wait_for_frame(request, Duration::from_millis(50))
+            .expect("published frame");
+        assert_eq!((resolved.width, resolved.height), (320, 180));
     }
 }
