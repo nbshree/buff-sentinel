@@ -1640,7 +1640,9 @@ fn finish_with_match(app: &AppHandle, token: u64, result: MacroMatchResult) {
 }
 
 fn stop_run_locked(inner: &mut RuntimeData) {
-    input::release_safety();
+    if is_busy(inner.activity) {
+        input::release_safety();
+    }
     if let Some((x, y)) = inner.run_cursor_origin.take() {
         let _ = input::move_cursor(x, y);
     }
@@ -1952,6 +1954,17 @@ mod tests {
             .expect("system clock")
             .as_nanos();
         std::env::temp_dir().join(format!("macro-dispatch-mask-{nonce}"))
+    }
+
+    #[test]
+    fn stopping_an_idle_macro_does_not_request_synthetic_input_release() {
+        assert!(!is_busy(MacroActivity::Disabled));
+        assert!(!is_busy(MacroActivity::Ready));
+        assert!(!is_busy(MacroActivity::Error));
+
+        assert!(is_busy(MacroActivity::Capturing));
+        assert!(is_busy(MacroActivity::Matching));
+        assert!(is_busy(MacroActivity::Executing));
     }
 
     #[test]

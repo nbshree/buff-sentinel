@@ -5,6 +5,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { disableWebviewContextMenu } from './lib/webview-context-menu'
+
+disableWebviewContextMenu()
+
 async function renderApp(): Promise<void> {
   const currentWindow = getCurrentWindow()
   const Component =
