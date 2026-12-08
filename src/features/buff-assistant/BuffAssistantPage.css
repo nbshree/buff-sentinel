@@ -23,6 +23,7 @@
   display: flex;
   overflow: hidden;
   flex-direction: column;
+  gap: 14px;
 }
 
 .buff-dashboard {
@@ -238,7 +239,8 @@
 }
 
 .buff-sidebar-section {
-  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   padding: 17px;
 }
@@ -325,17 +327,34 @@
 
 .buff-monitor-toolbar {
   display: flex;
-  min-height: 104px;
+  min-height: 0;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 16px 18px;
+  align-items: stretch;
+  flex-direction: column;
+  gap: 14px;
+  order: -1;
+  padding: 16px;
 }
 
 .buff-monitor-actions {
-  justify-content: flex-end;
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  justify-content: stretch;
   margin-top: 0;
+}
+
+.buff-monitor-actions > button,
+.buff-monitor-actions > [data-slot='button'] {
+  width: 100%;
+  min-width: 0;
+}
+
+.buff-monitor-actions > button:first-child,
+.buff-monitor-actions > [data-slot='button']:first-child,
+.buff-monitor-actions > .buff-overlay-preview-control {
+  grid-column: 1 / -1;
 }
 
 .buff-overlay-preview-control {
@@ -1764,16 +1783,6 @@ button.buff-editor-expand-action[data-slot='button']:hover {
     padding: 10px;
   }
 
-  .buff-monitor-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .buff-monitor-actions {
-    justify-content: flex-start;
-  }
-
   .buff-listener-list {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1789,10 +1798,11 @@ button.buff-editor-expand-action[data-slot='button']:hover {
   .buff-sidebar {
     overflow: visible;
     flex: none;
+    gap: 10px;
   }
 
   .buff-sidebar-section {
-    height: auto;
+    flex: none;
     overflow: visible;
   }
 
@@ -1823,10 +1833,8 @@ button.buff-editor-expand-action[data-slot='button']:hover {
     flex-direction: column;
   }
 
-  .buff-monitor-actions > button,
-  .buff-monitor-actions > [data-slot='dialog-trigger'],
-  .buff-monitor-actions > button[data-slot='button'] {
-    flex: 1 1 150px;
+  .buff-monitor-actions {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .buff-listener-item__topline {

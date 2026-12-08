@@ -646,10 +646,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
               </div>
             )}
           </section>
-        </aside>
-
-        <main className="buff-dashboard">
-          <section className="buff-card buff-monitor-toolbar">
+          <section className="buff-card buff-monitor-toolbar buff-sentinel-card">
             <div className="buff-monitor-status">
               <div
                 className="buff-monitor-status__indicator"
@@ -1064,7 +1061,9 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
               </Dialog>
             </div>
           </section>
+        </aside>
 
+        <main className="buff-dashboard">
           <section className="buff-card buff-listener-section">
             <header>
               <div>
