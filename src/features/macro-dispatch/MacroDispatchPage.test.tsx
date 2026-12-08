@@ -1,0 +1,169 @@
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+
+import { WorkspaceTabs } from '../../components/layout/WorkspaceTabs'
+import { useMacroDispatchController } from '../../hooks/useMacroDispatchController'
+import type { BuffCapturePreview, MacroDispatchState } from '../../lib/buff-sentinel-api'
+import {
+  createBuffSentinelApi,
+  installBuffSentinelApi,
+  renderWithUiProviders
+} from '../../test/test-utils'
+import { MacroDispatchPage } from './MacroDispatchPage'
+
+function Harness({ sharedPreview = null }: { sharedPreview?: BuffCapturePreview | null }) {
+  const controller = useMacroDispatchController()
+  return <MacroDispatchPage controller={controller} sharedPreview={sharedPreview} />
+}
+
+describe('MacroDispatchPage', () => {
+  it('shows the shared-target requirement and returns to Buff monitoring', async () => {
+    installBuffSentinelApi(createBuffSentinelApi())
+    renderWithUiProviders(<Harness />)
+
+    expect(await screen.findByText('已暂停')).toBeInTheDocument()
+    expect(screen.getByText(/请先在共享捕获中选择游戏窗口/)).toBeInTheDocument()
+  })
+
+  it('reuses the shared capture preview without a separate preview button', async () => {
+    installBuffSentinelApi(createBuffSentinelApi())
+    renderWithUiProviders(
+      <Harness
+        sharedPreview={{
+          windowId: '1',
+          dataUrl: 'data:image/png;base64,c2hhcmVk',
+          width: 1920,
+          height: 1080,
+          target: {
+            processName: 'game.exe',
+            windowTitle: 'Game',
+            className: 'GameWindow',
+            referenceWidth: 1920,
+            referenceHeight: 1080
+          }
+        }}
+      />
+    )
+
+    expect(await screen.findByRole('application', { name: '智能宏识别区域' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '捕获预览' })).not.toBeInTheDocument()
+  })
+
+  it('records a keyboard trigger gesture and saves it', async () => {
+    const api = createBuffSentinelApi()
+    installBuffSentinelApi(api)
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+    await userEvent.click(screen.getByRole('button', { name: '触发手势' }))
+    fireEvent.keyDown(window, { key: 'F8' })
+    expect(screen.getByText('F8')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(api.saveMacroDispatchSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          triggerGesture: {
+            type: 'key',
+            key: 'F8',
+            modifiers: []
+          },
+          preActionGesture: {
+            type: 'mouse',
+            button: 'middle',
+            modifiers: []
+          },
+          triggerDelayMs: 500
+        })
+      )
+    )
+  })
+
+  it('uses right-click as trigger and middle-click as the pre-action by default', async () => {
+    installBuffSentinelApi(createBuffSentinelApi())
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+
+    expect(document.getElementById('macro-trigger-gesture')).toHaveTextContent('鼠标右键')
+    expect(document.getElementById('macro-pre-action-gesture')).toHaveTextContent('鼠标中键')
+    expect(screen.getByText('前置动作后等待（毫秒）')).toBeInTheDocument()
+  })
+
+  it('opens an existing state without entering an update loop', async () => {
+    const macroState: MacroDispatchState = {
+      config: {
+        schemaVersion: 2,
+        settings: {
+          enabled: false,
+          triggerGesture: { type: 'mouse', button: 'right', modifiers: [] },
+          preActionGesture: { type: 'mouse', button: 'middle', modifiers: [] },
+          triggerDelayMs: 500,
+          threshold: 0.9,
+          ambiguityMargin: 0.05,
+          coordinateGesture: {
+            type: 'key',
+            key: 'Q',
+            modifiers: ['control', 'alt']
+          },
+          emergencyStopGesture: {
+            type: 'key',
+            key: 'Esc',
+            modifiers: ['control', 'alt']
+          },
+          restoreCursorDefault: true
+        },
+        searchRegion: { x: 0, y: 0, width: 1, height: 1 },
+        targetFingerprint: { processName: 'game.exe', className: 'GameWindow' },
+        states: [
+          {
+            id: 'state-1',
+            name: '战斗状态',
+            enabled: true,
+            matchMode: 'pixel',
+            threshold: 0.9,
+            template: { id: 'state-template', width: 32, height: 32 },
+            branches: []
+          }
+        ]
+      },
+      activity: 'disabled',
+      target: {
+        processName: 'game.exe',
+        windowTitle: 'Game',
+        className: 'GameWindow',
+        referenceWidth: 1920,
+        referenceHeight: 1080
+      },
+      targetReady: false,
+      coordinateCaptureBranchId: null,
+      lastMatch: null,
+      lastError: null,
+      hotkeyErrors: [],
+      logs: []
+    }
+    const api = createBuffSentinelApi(undefined, macroState)
+    installBuffSentinelApi(api)
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }))
+    expect(await screen.findByRole('dialog', { name: '编辑状态' })).toBeVisible()
+    expect(screen.getByText('战斗状态')).toBeVisible()
+  })
+})
+
+describe('WorkspaceTabs', () => {
+  it('supports accessible tab selection and keyboard navigation', async () => {
+    const onChange = vi.fn()
+    renderWithUiProviders(<WorkspaceTabs active="buff" onChange={onChange} />)
+
+    const buffTab = screen.getByRole('tab', { name: /Buff 监控/ })
+    const macroTab = screen.getByRole('tab', { name: /智能宏/ })
+    expect(buffTab).toHaveAttribute('aria-selected', 'true')
+
+    fireEvent.keyDown(buffTab, { key: 'ArrowRight' })
+    expect(onChange).toHaveBeenCalledWith('macro')
+    expect(macroTab).toHaveAttribute('tabindex', '-1')
+  })
+})

@@ -1,6 +1,5 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { StrictMode } from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { useBuffAssistantController } from '@/hooks/useBuffAssistantController'
@@ -102,10 +101,29 @@ async function createListenerApi(hideInOverlay = false, kind: BuffListenerKind =
   return api
 }
 
-async function captureConfiguredPreview(user: ReturnType<typeof userEvent.setup>) {
-  const previewButton = await screen.findByRole('button', { name: '捕获预览' })
-  await waitFor(() => expect(previewButton).toBeEnabled())
-  await user.click(previewButton)
+function stagePreviewEvent(api: ReturnType<typeof createBuffSentinelApi>) {
+  let emitPreview: ((preview: BuffCapturePreview) => void) | null = null
+  api.onBuffCapturePreview.mockImplementation((callback) => {
+    emitPreview = callback
+    return () => undefined
+  })
+  return () => {
+    act(() => {
+      emitPreview?.({
+        windowId: '1',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        width: 1920,
+        height: 1080,
+        target: {
+          processName: 'game.exe',
+          windowTitle: 'Game',
+          className: 'GameWindow',
+          referenceWidth: 1920,
+          referenceHeight: 1080
+        }
+      })
+    })
+  }
 }
 
 async function openGlobalSettings(user: ReturnType<typeof userEvent.setup>) {
@@ -142,7 +160,7 @@ describe('BuffAssistantPage', () => {
 
     await waitFor(() => expect(api.resetBuffAssistantConfig).toHaveBeenCalledOnce())
     await waitFor(() => expect(dialog).not.toBeVisible())
-    expect(await screen.findByText('等待捕获预览')).toBeVisible()
+    expect(screen.getByRole('button', { name: '开始监控' })).toBeDisabled()
     expect(screen.queryByText('金周天')).not.toBeInTheDocument()
   })
 
@@ -162,236 +180,13 @@ describe('BuffAssistantPage', () => {
     expect(api.resetBuffAssistantConfig).toHaveBeenCalledOnce()
   })
 
-  it('shows a preview captured by the monitor hotkey', async () => {
-    const api = createBuffSentinelApi()
-    api.listBuffCaptureWindows.mockResolvedValue([
-      {
-        id: 'foreground',
-        processName: 'game.exe',
-        windowTitle: 'Game',
-        className: 'GameWindow',
-        width: 1920,
-        height: 1080
-      }
-    ])
-    let emitPreview: ((preview: BuffCapturePreview) => void) | null = null
-    let unlistenCalled = false
-    api.onBuffCapturePreview.mockImplementation((callback) => {
-      emitPreview = callback
-      return () => {
-        unlistenCalled = true
-      }
-    })
-    installBuffSentinelApi(api)
-    const result = render(<BuffAssistantHarness />)
-
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledOnce())
-    act(() => {
-      emitPreview?.({
-        windowId: 'foreground',
-        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
-        width: 1920,
-        height: 1080,
-        target: {
-          processName: 'game.exe',
-          windowTitle: 'Game',
-          className: 'GameWindow',
-          referenceWidth: 1920,
-          referenceHeight: 1080
-        }
-      })
-    })
-
-    expect(await screen.findByAltText('游戏窗口捕获预览')).toBeVisible()
-    expect(screen.getByRole('combobox', { name: '目标游戏窗口' })).toHaveTextContent(
-      'game.exe · Game · 1920×1080'
-    )
-
-    result.unmount()
-    expect(unlistenCalled).toBe(true)
-  })
-
-  it('selects and refreshes a restored target that was missing from the initial window list', async () => {
-    const api = createBuffSentinelApi()
-    const targetWindow = {
-      id: 'restored',
-      processName: 'game.exe',
-      windowTitle: 'Game',
-      className: 'GameWindow',
-      width: 1920,
-      height: 1080
-    }
-    api.listBuffCaptureWindows.mockResolvedValueOnce([]).mockResolvedValueOnce([targetWindow])
-    let emitPreview: ((preview: BuffCapturePreview) => void) | null = null
-    api.onBuffCapturePreview.mockImplementation((callback) => {
-      emitPreview = callback
-      return () => undefined
-    })
-    installBuffSentinelApi(api)
-    render(<BuffAssistantHarness />)
-
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledOnce())
-    act(() => {
-      emitPreview?.({
-        windowId: targetWindow.id,
-        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
-        width: targetWindow.width,
-        height: targetWindow.height,
-        target: {
-          processName: targetWindow.processName,
-          windowTitle: targetWindow.windowTitle,
-          className: targetWindow.className,
-          referenceWidth: targetWindow.width,
-          referenceHeight: targetWindow.height
-        }
-      })
-    })
-
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledTimes(2))
-    expect(await screen.findByAltText('游戏窗口捕获预览')).toBeVisible()
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: '目标游戏窗口' })).toHaveTextContent(
-        'game.exe · Game · 1920×1080'
-      )
-    )
-  })
-
-  it('starts background capture restoration once when a target is saved', async () => {
-    const api = await createListenerApi()
-    const waitingState = await api.getBuffAssistantState()
-    api.startBuffCaptureRestore.mockResolvedValue({
-      ...waitingState,
-      captureRestoreStatus: 'waitingForWindow'
-    })
-    installBuffSentinelApi(api)
-    render(
-      <StrictMode>
-        <BuffAssistantHarness />
-      </StrictMode>
-    )
-
-    expect(await screen.findByText('等待游戏窗口恢复')).toBeVisible()
-    await waitFor(() => expect(api.startBuffCaptureRestore).toHaveBeenCalledOnce())
-    expect(api.captureBuffPreview).not.toHaveBeenCalled()
-
-    const cancelState = { ...waitingState, captureRestoreStatus: 'idle' as const }
-    api.cancelBuffCaptureRestore.mockResolvedValue(cancelState)
-    await userEvent.setup().click(screen.getByRole('button', { name: '取消等待' }))
-    await waitFor(() => expect(api.cancelBuffCaptureRestore).toHaveBeenCalledOnce())
-    expect(await screen.findByText('等待捕获预览')).toBeVisible()
-  })
-
   it('does not start capture restoration without a saved target', async () => {
     const api = createBuffSentinelApi()
     installBuffSentinelApi(api)
     render(<BuffAssistantHarness />)
 
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledOnce())
-    expect(await screen.findByText('等待捕获预览')).toBeVisible()
+    expect(screen.getByRole('button', { name: '开始监控' })).toBeDisabled()
     expect(api.startBuffCaptureRestore).not.toHaveBeenCalled()
-  })
-
-  it('refreshes the target window list whenever the select opens', async () => {
-    const user = userEvent.setup()
-    const api = createBuffSentinelApi()
-    api.listBuffCaptureWindows.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      {
-        id: 'game',
-        processName: 'game.exe',
-        windowTitle: 'Game',
-        className: 'GameWindow',
-        width: 1920,
-        height: 1080
-      }
-    ])
-    installBuffSentinelApi(api)
-    render(<BuffAssistantHarness />)
-
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledOnce())
-    expect(screen.queryByRole('button', { name: '刷新窗口' })).not.toBeInTheDocument()
-    const targetSelect = screen.getByRole('combobox', { name: '目标游戏窗口' })
-    expect(targetSelect).toBeEnabled()
-
-    await user.click(targetSelect)
-
-    await waitFor(() => expect(api.listBuffCaptureWindows).toHaveBeenCalledTimes(2))
-    expect(await screen.findByRole('option', { name: 'game.exe · Game · 1920×1080' })).toBeVisible()
-  })
-
-  it('clears the selected target and preview without removing listener configuration', async () => {
-    const user = userEvent.setup()
-    const api = await createListenerApi()
-    const configuredState = await api.getBuffAssistantState()
-    api.clearBuffCaptureTarget.mockResolvedValue({
-      ...configuredState,
-      config: {
-        ...configuredState.config,
-        target: null
-      }
-    })
-    installBuffSentinelApi(api)
-    render(<BuffAssistantHarness />)
-
-    await captureConfiguredPreview(user)
-    expect(await screen.findByAltText('游戏窗口捕获预览')).toBeVisible()
-
-    const clearButton = screen.getByRole('button', { name: '清空目标窗口' })
-    expect(clearButton).toBeEnabled()
-    await user.click(clearButton)
-
-    await waitFor(() => expect(api.clearBuffCaptureTarget).toHaveBeenCalledOnce())
-    expect(await screen.findByText('等待捕获预览')).toBeVisible()
-    expect(screen.getByRole('combobox', { name: '目标游戏窗口' })).toHaveTextContent(
-      '请选择游戏窗口'
-    )
-    expect(screen.getByText('金周天')).toBeVisible()
-
-    await user.click(screen.getByRole('combobox', { name: '目标游戏窗口' }))
-    expect(await screen.findByRole('option', { name: 'game.exe · Game · 1920×1080' })).toBeVisible()
-  })
-
-  it('keeps the target selection when clearing the target window fails', async () => {
-    const user = userEvent.setup()
-    const api = await createListenerApi()
-    api.clearBuffCaptureTarget.mockRejectedValue(new Error('清空目标窗口失败'))
-    installBuffSentinelApi(api)
-    render(<BuffAssistantHarness />)
-
-    const clearButton = screen.getByRole('button', { name: '清空目标窗口' })
-    await waitFor(() => expect(clearButton).toBeEnabled())
-    await user.click(clearButton)
-
-    expect(await screen.findByText('清空目标窗口失败')).toBeVisible()
-    expect(screen.getByRole('combobox', { name: '目标游戏窗口' })).toHaveTextContent(
-      'game.exe · Game · 1920×1080'
-    )
-  })
-
-  it('disables target clearing while monitoring', async () => {
-    const api = await createListenerApi()
-    const configuredState = await api.getBuffAssistantState()
-    installBuffSentinelApi(
-      createBuffSentinelApi({
-        ...configuredState,
-        isMonitoring: true
-      })
-    )
-    render(<BuffAssistantHarness />)
-
-    await waitFor(() => expect(screen.getByRole('button', { name: '清空目标窗口' })).toBeDisabled())
-  })
-
-  it('keeps manual preview bound to the selected window', async () => {
-    const user = userEvent.setup()
-    const api = await createListenerApi()
-    installBuffSentinelApi(api)
-    render(<BuffAssistantHarness />)
-
-    const previewButton = screen.getByRole('button', { name: '捕获预览' })
-    await waitFor(() => expect(previewButton).toBeEnabled())
-    await user.click(previewButton)
-
-    expect(api.captureBuffPreview).toHaveBeenCalledWith('1')
   })
 
   it('keeps global capture settings in the top-level dialog', async () => {
@@ -709,13 +504,14 @@ describe('BuffAssistantPage', () => {
   it('shows the listener list and starts all enabled configured items', async () => {
     const user = userEvent.setup()
     const api = await createListenerApi()
+    const emitPreview = stagePreviewEvent(api)
     installBuffSentinelApi(api)
     render(<BuffAssistantHarness />)
 
     expect(await screen.findByText('已添加 1/8 个，启用项会同时监听。')).toBeVisible()
     expect(screen.getByText('金周天')).toBeVisible()
     const start = screen.getByRole('button', { name: '开始监控' })
-    await captureConfiguredPreview(user)
+    emitPreview()
     await waitFor(() => expect(start).toBeEnabled())
     await user.click(start)
     expect(api.startBuffMonitor).toHaveBeenCalledOnce()
@@ -772,12 +568,13 @@ describe('BuffAssistantPage', () => {
   it('requires saving the overlay position before monitoring can start', async () => {
     const user = userEvent.setup()
     const api = await createListenerApi()
+    const emitPreview = stagePreviewEvent(api)
     installBuffSentinelApi(api)
     render(<BuffAssistantHarness />)
 
     const editButton = await screen.findByRole('button', { name: '调整悬浮位置' })
     const startButton = screen.getByRole('button', { name: '开始监控' })
-    await captureConfiguredPreview(user)
+    emitPreview()
     await waitFor(() => expect(startButton).toBeEnabled())
 
     await user.click(editButton)

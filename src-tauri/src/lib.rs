@@ -1,5 +1,6 @@
 mod buff_assistant;
 mod desktop;
+mod macro_dispatch;
 mod platform;
 mod updater;
 
@@ -22,8 +23,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if event.state == ShortcutState::Pressed
+                        && !macro_dispatch::handle_coordinate_shortcut(app, *shortcut)
+                    {
                         buff_assistant::handle_monitor_hotkey_pressed(app);
                     }
                 })
@@ -32,13 +35,18 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let (buff_state, _notices) = buff_assistant::BuffAssistant::load(app.handle())?;
+            let (macro_dispatch_state, _macro_notices) =
+                macro_dispatch::MacroDispatch::load(app.handle())?;
             app.manage(buff_state);
+            app.manage(macro_dispatch_state);
             app.manage(desktop::DesktopState::default());
             app.manage(updater::PendingUpdate::default());
             buff_assistant::initialize_monitor_hotkey(app.handle());
+            macro_dispatch::initialize(app.handle());
             updater::schedule_installer_cleanup(app.package_info().name.clone());
             desktop::create_tray(app.handle())?;
             buff_assistant::create_overlay(app.handle())?;
+            desktop::show_main_window(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -83,6 +91,19 @@ pub fn run() {
             buff_assistant::open_tts_online,
             buff_assistant::set_buff_overlay_edit_mode,
             buff_assistant::set_buff_overlay_preview_mode,
+            macro_dispatch::get_macro_dispatch_state,
+            macro_dispatch::capture_macro_dispatch_preview,
+            macro_dispatch::save_macro_dispatch_settings,
+            macro_dispatch::update_macro_dispatch_search_region,
+            macro_dispatch::save_macro_dispatch_state,
+            macro_dispatch::save_macro_dispatch_branch,
+            macro_dispatch::delete_macro_dispatch_state,
+            macro_dispatch::delete_macro_dispatch_branch,
+            macro_dispatch::get_macro_dispatch_template,
+            macro_dispatch::set_macro_dispatch_enabled,
+            macro_dispatch::start_macro_coordinate_capture,
+            macro_dispatch::stop_macro_coordinate_capture,
+            macro_dispatch::reset_macro_dispatch_config,
         ])
         .build(tauri::generate_context!())
         .expect("error while building BuffFlow");
@@ -92,6 +113,7 @@ pub fn run() {
         RunEvent::Reopen { .. } => desktop::show_main_window(app),
         RunEvent::Exit => {
             let _ = buff_assistant::stop_buff_workspace_activity_internal(app);
+            macro_dispatch::stop_current_run_internal(app);
         }
         _ => {}
     });

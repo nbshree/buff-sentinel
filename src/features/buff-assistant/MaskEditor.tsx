@@ -104,6 +104,19 @@ export function replaceMaskHistory(history: MaskHistory, maskDataUrl: string): M
   }
 }
 
+export async function renderMaskHistoryDataUrl(
+  imageUrl: string,
+  crop: NormalizedRect,
+  history: MaskHistory
+): Promise<string | undefined> {
+  if (history.present.length === 0 && !history.baseMaskDataUrl) return undefined
+  const source = await loadImageElement(imageUrl)
+  const width = Math.max(1, Math.round(source.naturalWidth * crop.width))
+  const height = Math.max(1, Math.round(source.naturalHeight * crop.height))
+  const baseMask = history.baseMaskDataUrl ? await loadImageElement(history.baseMaskDataUrl) : null
+  return renderMaskDataUrl(width, height, baseMask, history.present)
+}
+
 export const MaskEditor = forwardRef<MaskEditorHandle, MaskEditorProps>(function MaskEditor(
   { imageUrl, crop, value, onChange, onRequestExpand, expanded = false },
   ref
@@ -775,6 +788,15 @@ function renderMaskDataUrl(
   strokes: MaskStroke[]
 ): string {
   return renderMaskCanvas(width, height, baseMask, strokes).toDataURL('image/png')
+}
+
+function loadImageElement(source: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('无法读取遮罩编辑素材'))
+    image.src = source
+  })
 }
 
 function renderMaskCanvas(

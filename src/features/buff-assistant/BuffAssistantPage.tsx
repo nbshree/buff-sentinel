@@ -4,10 +4,8 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
-  Crosshair,
   ExternalLink,
   CircleHelp,
-  Eye,
   ImagePlus,
   MonitorPlay,
   Pencil,
@@ -20,8 +18,7 @@ import {
   Square,
   Trash2,
   Upload,
-  Volume2,
-  X
+  Volume2
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
@@ -80,7 +77,6 @@ type BuffAssistantPageProps = {
   controller: BuffAssistantController
 }
 
-const defaultRegion: NormalizedRect = { x: 0.55, y: 0.02, width: 0.4, height: 0.16 }
 const overlayPreviewOptions: Array<{ value: BuffOverlayPreviewMode; label: string }> = [
   { value: 'waiting', label: '等待监听' },
   { value: 'countdown', label: '倒计时' },
@@ -136,16 +132,11 @@ const defaultPromptListenerSettings: BuffListenerSettings = {
 export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
   const {
     state,
-    windows,
-    windowsLoading,
     preview,
     metrics,
     logs,
     busy,
     error,
-    refreshWindows,
-    capturePreview,
-    clearCaptureTarget,
     updateBuffSearchRegion,
     getListenerTemplate,
     saveListener,
@@ -153,7 +144,6 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     deleteListener,
     updateSettings,
     resetBuffAssistantConfig,
-    cancelBuffCaptureRestore,
     requestBorderlessCaptureAccess,
     startMonitor,
     stopMonitor,
@@ -163,9 +153,8 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     setOverlayEditing,
     setOverlayPreview
   } = controller
-  const [selectedWindowId, setSelectedWindowId] = useState('')
-  const [searchRegion, setSearchRegion] = useState<NormalizedRect | null>(null)
   const [templateSource, setTemplateSource] = useState<string | null>(null)
+  const [searchRegion, setSearchRegion] = useState<NormalizedRect | null>(null)
   const [savedTemplateSource, setSavedTemplateSource] = useState<string | null>(null)
   const [usingSavedTemplate, setUsingSavedTemplate] = useState(false)
   const [editingFromSharedSource, setEditingFromSharedSource] = useState(false)
@@ -201,16 +190,15 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
   const [logsCollapsed, setLogsCollapsed] = useState(false)
   const maskRef = useRef<MaskEditorHandle>(null)
   const listenerTemplateRequestRef = useRef(0)
-  const appliedPreviewWindowIdRef = useRef<string | null>(null)
-  const suppressWindowAutoSelectionRef = useRef(false)
 
   useEffect(() => {
     if (!settingsDialogOpen) setSettings(state.config.settings)
   }, [settingsDialogOpen, state.config.settings])
 
   useEffect(() => {
-    void refreshWindows().catch(() => undefined)
-  }, [refreshWindows])
+    if (!preview || searchRegion) return
+    setSearchRegion(state.config.searchRegion)
+  }, [preview, searchRegion, state.config.searchRegion])
 
   useEffect(() => {
     let disposed = false
@@ -299,34 +287,6 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
   }
 
   useEffect(() => {
-    if (
-      preview &&
-      appliedPreviewWindowIdRef.current !== preview.windowId &&
-      windows.some((candidate) => candidate.id === preview.windowId)
-    ) {
-      appliedPreviewWindowIdRef.current = preview.windowId
-      suppressWindowAutoSelectionRef.current = false
-      if (selectedWindowId !== preview.windowId) setSelectedWindowId(preview.windowId)
-      return
-    }
-    if (selectedWindowId || windows.length === 0 || suppressWindowAutoSelectionRef.current) return
-    const configured = state.config.target
-      ? windows.find(
-          (candidate) =>
-            candidate.processName.toLowerCase() ===
-              state.config.target?.processName.toLowerCase() &&
-            candidate.windowTitle === state.config.target.windowTitle
-        )
-      : undefined
-    setSelectedWindowId((configured ?? windows[0]).id)
-  }, [preview, selectedWindowId, state.config.target, windows])
-
-  useEffect(() => {
-    if (!preview || searchRegion) return
-    setSearchRegion(state.config.searchRegion ?? defaultRegion)
-  }, [preview, searchRegion, state.config.searchRegion])
-
-  useEffect(() => {
     let disposed = false
     setTemplateSource(null)
     if (!preview || !searchRegion) return
@@ -374,37 +334,9 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
         : canStart
           ? { label: '待命', detail: `${enabledListenerCount} 个监听项已就绪`, tone: 'ready' }
           : { label: '未就绪', detail: '完成捕获与监听配置后开始', tone: 'idle' }
-  async function handlePreview(): Promise<void> {
-    if (!selectedWindowId) return
-    const result = await capturePreview(selectedWindowId)
-    suppressWindowAutoSelectionRef.current = false
-    setSelectedWindowId(result.windowId)
-    setSearchRegion(state.config.searchRegion ?? defaultRegion)
-    setTemplateCrop(null)
+  function handleTemplateCropChange(crop: NormalizedRect): void {
+    setTemplateCrop(crop)
     setMaskHistory(createMaskHistory())
-    if (result.width < 1) setSearchRegion(null)
-  }
-
-  function handleWindowSelectionChange(windowId: string): void {
-    suppressWindowAutoSelectionRef.current = false
-    setSelectedWindowId(windowId)
-    if (state.captureRestoreStatus !== 'idle') {
-      void cancelBuffCaptureRestore().catch(() => undefined)
-    }
-  }
-
-  async function handleClearTargetWindow(): Promise<void> {
-    suppressWindowAutoSelectionRef.current = true
-    try {
-      await clearCaptureTarget()
-      appliedPreviewWindowIdRef.current = null
-      setSelectedWindowId('')
-      setTemplateSource(null)
-      setTemplateCrop(null)
-      setMaskHistory(createMaskHistory())
-    } catch {
-      suppressWindowAutoSelectionRef.current = false
-    }
   }
 
   function handleSearchRegionChange(region: NormalizedRect): void {
@@ -414,11 +346,6 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     if (state.config.listeners.some((listener) => listener.template)) {
       void updateBuffSearchRegion(region).catch(() => undefined)
     }
-  }
-
-  function handleTemplateCropChange(crop: NormalizedRect): void {
-    setTemplateCrop(crop)
-    setMaskHistory(createMaskHistory())
   }
 
   function openAddListener(kind: BuffListenerKind): void {
@@ -603,7 +530,6 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
     listenerTemplateRequestRef.current += 1
     try {
       const result = await resetBuffAssistantConfig()
-      setSelectedWindowId('')
       setSearchRegion(null)
       setTemplateSource(null)
       setSavedTemplateSource(null)
@@ -664,103 +590,23 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
           </div>
         ) : null}
 
-        <aside className="buff-sidebar" aria-label="捕获配置">
+        <aside className="buff-sidebar" aria-label="Buff 识别区域配置">
           <section className="buff-card buff-sidebar-section buff-template-wizard">
             <header>
               <div>
-                <Crosshair aria-hidden="true" />
+                <ImagePlus aria-hidden="true" />
                 <div>
-                  <span className="buff-section-kicker">CAPTURE SOURCE</span>
-                  <h3>共享捕获区域</h3>
-                  <p>所有监听图标共用同一个游戏窗口与搜索区域。</p>
+                  <span className="buff-section-kicker">BUFF REGION</span>
+                  <h3>Buff 识别区域</h3>
+                  <p>游戏窗口和捕获预览来自左侧共享捕获，此区域只供 Buff 监控识别使用。</p>
                 </div>
               </div>
             </header>
 
-            <div className="buff-window-field">
-              <span id="buff-target-window-label">目标游戏窗口</span>
-              <div className="buff-window-select-row">
-                <Select
-                  disabled={configurationLocked}
-                  value={selectedWindowId}
-                  onValueChange={handleWindowSelectionChange}
-                  onOpenChange={(open) => {
-                    if (open) void refreshWindows().catch(() => undefined)
-                  }}
-                >
-                  <SelectTrigger
-                    aria-labelledby="buff-target-window-label"
-                    className="buff-window-select"
-                  >
-                    <SelectValue
-                      placeholder={
-                        windowsLoading
-                          ? '正在加载窗口'
-                          : windows.length > 0
-                            ? '请选择游戏窗口'
-                            : '没有可捕获窗口'
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {windowsLoading ? (
-                      <div className="px-2 py-1.5 text-xs text-muted-foreground" role="status">
-                        正在刷新窗口列表
-                      </div>
-                    ) : null}
-                    {windows.map((candidate) => (
-                      <SelectItem key={candidate.id} value={candidate.id}>
-                        {candidate.processName} · {candidate.windowTitle} · {candidate.width}×
-                        {candidate.height}
-                      </SelectItem>
-                    ))}
-                    {!windowsLoading && windows.length === 0 ? (
-                      <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                        没有可捕获窗口
-                      </div>
-                    ) : null}
-                  </SelectContent>
-                </Select>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      aria-label="清空目标窗口"
-                      className="buff-window-clear-button"
-                      disabled={
-                        busy || configurationLocked || (!selectedWindowId && !state.config.target)
-                      }
-                      size="icon-lg"
-                      title="清空目标窗口"
-                      type="button"
-                      variant="outline"
-                      onClick={() => void handleClearTargetWindow()}
-                    >
-                      <X aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">清空目标窗口</TooltipContent>
-                </Tooltip>
-              </div>
-            </div>
-            <Button
-              className="buff-preview-button"
-              disabled={
-                busy ||
-                configurationLocked ||
-                !selectedWindowId ||
-                state.captureRestoreStatus !== 'idle'
-              }
-              variant="outline"
-              onClick={() => void handlePreview()}
-            >
-              <Eye aria-hidden="true" />
-              捕获预览
-            </Button>
-
             {state.captureRestoreStatus !== 'idle' ? (
               <div className="buff-capture-empty buff-capture-restoring" aria-live="polite">
                 <div className="buff-capture-empty__icon">
-                  <Eye aria-hidden="true" />
+                  <ImagePlus aria-hidden="true" />
                 </div>
                 <strong>
                   {state.captureRestoreStatus === 'capturing'
@@ -772,17 +618,6 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                     ? '正在等待游戏画面稳定，请保持游戏窗口可见。'
                     : '检测到上次目标窗口已最小化或不可见，恢复游戏后将自动准备预览。'}
                 </p>
-                {state.captureRestoreStatus === 'waitingForWindow' ? (
-                  <Button
-                    disabled={busy}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                    onClick={() => void cancelBuffCaptureRestore()}
-                  >
-                    取消等待
-                  </Button>
-                ) : null}
               </div>
             ) : preview ? (
               <div className="buff-wizard-step">
@@ -790,7 +625,7 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                   <span>1</span>
                   <div>
                     <strong>框选 Buff 栏搜索区域</strong>
-                    <p>区域越小识别越快，请覆盖全部图标可能出现的位置。</p>
+                    <p>该区域独立于智能宏，只覆盖 Buff 图标可能出现的位置。</p>
                   </div>
                 </div>
                 <RegionSelector
@@ -806,8 +641,8 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                 <div className="buff-capture-empty__icon">
                   <ImagePlus aria-hidden="true" />
                 </div>
-                <strong>等待捕获预览</strong>
-                <p>选择游戏窗口后生成画面，再框选 Buff 栏。</p>
+                <strong>等待共享捕获预览</strong>
+                <p>先在左侧共享捕获生成预览，再回来框选 Buff 监控自己的识别区域。</p>
               </div>
             )}
           </section>
@@ -1366,11 +1201,16 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
                         ) : (
                           <Button
                             disabled={
-                              busy || configurationLocked || !listener.template || !selectedWindowId
+                              busy ||
+                              configurationLocked ||
+                              !listener.template ||
+                              !preview?.windowId
                             }
                             size="sm"
                             variant="outline"
-                            onClick={() => void startTest(selectedWindowId, listener.id)}
+                            onClick={() => {
+                              if (preview) void startTest(preview.windowId, listener.id)
+                            }}
                           >
                             测试
                           </Button>
@@ -1589,11 +1429,11 @@ export function BuffAssistantPage({ controller }: BuffAssistantPageProps) {
 
         {preview ? (
           <RegionEditorDialog
-            description="框内拖动可整体移动，拖动四边或四角可精确调整搜索范围。"
+            description="框内拖动可整体移动，拖动四边或四角可精确调整 Buff 监控的搜索范围。"
             imageUrl={preview.dataUrl}
             label="Buff 搜索区域"
             open={searchRegionEditorOpen}
-            title="精调 Buff 栏搜索区域"
+            title="精调 Buff 识别区域"
             value={searchRegion}
             onApply={handleSearchRegionChange}
             onOpenChange={setSearchRegionEditorOpen}

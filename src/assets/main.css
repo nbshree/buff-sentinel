@@ -148,6 +148,114 @@ button {
   padding: 0;
 }
 
+.app-workspace-shell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.workspace-main {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.workspace-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.workspace-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border-bottom: 1px solid rgb(212 163 89 / 13%);
+  padding: 7px 14px 0;
+  background: rgb(9 12 17 / 56%);
+}
+
+.workspace-tabs__list {
+  display: flex;
+  gap: 6px;
+}
+
+.workspace-tab {
+  position: relative;
+  display: flex;
+  min-width: 180px;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  padding: 8px 12px 9px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.workspace-tab:hover {
+  background: rgb(255 255 255 / 2.5%);
+  color: var(--text-secondary);
+}
+
+.workspace-tab:focus-visible {
+  border-color: var(--color-primary);
+  outline: none;
+  box-shadow: inset 0 0 0 2px rgb(212 163 89 / 18%);
+}
+
+.workspace-tab[aria-selected='true'] {
+  border-color: rgb(212 163 89 / 22%);
+  background: linear-gradient(180deg, rgb(212 163 89 / 8%), transparent 70%), var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.workspace-tab[aria-selected='true']::after {
+  position: absolute;
+  right: 12px;
+  bottom: -1px;
+  left: 12px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  content: '';
+}
+
+.workspace-tab svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--color-primary);
+}
+
+.workspace-tab span {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.workspace-tab strong {
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.workspace-tab small {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

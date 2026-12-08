@@ -2,9 +2,16 @@ import { render, type RenderOptions } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { vi } from 'vitest'
 
-import type { BuffAssistantState, BuffSentinelAPI } from '@/lib/buff-sentinel-api'
+import type {
+  BuffAssistantState,
+  BuffSentinelAPI,
+  MacroDispatchState
+} from '@/lib/buff-sentinel-api'
 
-export function createBuffSentinelApi(buffStateOverride?: BuffAssistantState) {
+export function createBuffSentinelApi(
+  buffStateOverride?: BuffAssistantState,
+  macroStateOverride?: MacroDispatchState
+) {
   const buffState: BuffAssistantState = buffStateOverride ?? {
     config: {
       schemaVersion: 12,
@@ -39,6 +46,41 @@ export function createBuffSentinelApi(buffStateOverride?: BuffAssistantState) {
     captureBorderSupported: true,
     captureBorderNotice: null,
     hotkeyRegistrationError: null
+  }
+  const macroState: MacroDispatchState = macroStateOverride ?? {
+    config: {
+      schemaVersion: 2,
+      settings: {
+        enabled: false,
+        triggerGesture: { type: 'mouse', button: 'right', modifiers: [] },
+        preActionGesture: { type: 'mouse', button: 'middle', modifiers: [] },
+        triggerDelayMs: 500,
+        threshold: 0.9,
+        ambiguityMargin: 0.05,
+        coordinateGesture: {
+          type: 'key',
+          key: 'Q',
+          modifiers: ['control', 'alt']
+        },
+        emergencyStopGesture: {
+          type: 'key',
+          key: 'Esc',
+          modifiers: ['control', 'alt']
+        },
+        restoreCursorDefault: true
+      },
+      searchRegion: null,
+      targetFingerprint: null,
+      states: []
+    },
+    activity: 'disabled',
+    target: null,
+    targetReady: false,
+    coordinateCaptureBranchId: null,
+    lastMatch: null,
+    lastError: null,
+    hotkeyErrors: [],
+    logs: []
   }
 
   return {
@@ -87,6 +129,27 @@ export function createBuffSentinelApi(buffStateOverride?: BuffAssistantState) {
     onBuffExecutionLog: vi.fn(() => () => undefined),
     onBuffCapturePreview: vi.fn<BuffSentinelAPI['onBuffCapturePreview']>(() => () => undefined),
     onBuffOverlayState: vi.fn(() => () => undefined),
+    getMacroDispatchState: vi.fn(async () => macroState),
+    captureMacroDispatchPreview: vi.fn<BuffSentinelAPI['captureMacroDispatchPreview']>(async () => {
+      throw new Error('not configured')
+    }),
+    saveMacroDispatchSettings: vi.fn(async () => macroState),
+    updateMacroDispatchSearchRegion: vi.fn(async () => macroState),
+    saveMacroDispatchState: vi.fn(async () => macroState),
+    saveMacroDispatchBranch: vi.fn(async () => macroState),
+    deleteMacroDispatchState: vi.fn(async () => macroState),
+    deleteMacroDispatchBranch: vi.fn(async () => macroState),
+    getMacroDispatchTemplate: vi.fn(async () => ({
+      imageDataUrl: 'data:image/png;base64,dGVtcGxhdGU=',
+      maskDataUrl: 'data:image/png;base64,bWFzaw==',
+      crop: { x: 0.2, y: 0.2, width: 0.3, height: 0.3 }
+    })),
+    setMacroDispatchEnabled: vi.fn(async () => macroState),
+    startMacroCoordinateCapture: vi.fn(async () => macroState),
+    stopMacroCoordinateCapture: vi.fn(async () => macroState),
+    resetMacroDispatchConfig: vi.fn(async () => macroState),
+    onMacroDispatchState: vi.fn(() => () => undefined),
+    onMacroDispatchMatch: vi.fn(() => () => undefined),
     window: {
       minimize: vi.fn(async () => undefined),
       toggleMaximize: vi.fn(async () => undefined),

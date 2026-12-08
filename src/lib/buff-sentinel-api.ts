@@ -221,6 +221,145 @@ export type BuffMetric = {
 
 export type BuffMetricBatch = { metrics: BuffMetric[] }
 
+export type MacroInputModifier = 'control' | 'alt' | 'shift'
+
+export type MacroMouseButton = 'left' | 'right' | 'middle' | 'x1' | 'x2'
+export type MacroMatchMode = 'pixel' | 'brightText'
+
+export type MacroInputGesture =
+  | {
+      type: 'mouse'
+      button: MacroMouseButton
+      modifiers: MacroInputModifier[]
+    }
+  | {
+      type: 'key'
+      key: string
+      modifiers: MacroInputModifier[]
+    }
+
+export type MacroDispatchSettings = {
+  enabled: boolean
+  triggerGesture: MacroInputGesture
+  preActionGesture: MacroInputGesture
+  triggerDelayMs: number
+  threshold: number
+  ambiguityMargin: number
+  coordinateGesture: MacroInputGesture
+  emergencyStopGesture: MacroInputGesture
+  restoreCursorDefault: boolean
+}
+
+export type MacroActionKind =
+  | { type: 'move'; x: number; y: number }
+  | {
+      type: 'click'
+      x: number
+      y: number
+      button: MacroMouseButton
+      clickCount: number
+    }
+  | { type: 'mouseButton'; button: MacroMouseButton }
+  | { type: 'key'; key: string; modifiers: MacroInputModifier[] }
+  | { type: 'wait'; durationMs: number }
+
+export type MacroAction = {
+  id: string
+  enabled: boolean
+  delayAfterMs: number
+  action: MacroActionKind
+}
+
+export type MacroDispatchBranch = {
+  id: string
+  name: string
+  enabled: boolean
+  template: BuffTemplateSummary | null
+  restoreCursor: boolean
+  actions: MacroAction[]
+}
+
+export type MacroDispatchStateConfig = {
+  id: string
+  name: string
+  enabled: boolean
+  matchMode: MacroMatchMode
+  threshold: number
+  template: BuffTemplateSummary | null
+  branches: MacroDispatchBranch[]
+}
+
+export type MacroTargetFingerprint = {
+  processName: string
+  className: string
+}
+
+export type MacroDispatchConfig = {
+  schemaVersion: number
+  settings: MacroDispatchSettings
+  searchRegion: NormalizedRect | null
+  targetFingerprint: MacroTargetFingerprint | null
+  states: MacroDispatchStateConfig[]
+}
+
+export type MacroActivity = 'disabled' | 'ready' | 'capturing' | 'matching' | 'executing' | 'error'
+
+export type MacroMatchOutcome =
+  | 'matched'
+  | 'stateMiss'
+  | 'branchMiss'
+  | 'ambiguousState'
+  | 'ambiguousBranch'
+  | 'targetUnavailable'
+  | 'emergencyStopped'
+  | 'error'
+
+export type MacroMatchResult = {
+  outcome: MacroMatchOutcome
+  stateId: string | null
+  stateName: string | null
+  stateConfidence: number | null
+  branchId: string | null
+  branchName: string | null
+  branchConfidence: number | null
+  matchedAtUnixMs: number
+}
+
+export type MacroDispatchState = {
+  config: MacroDispatchConfig
+  activity: MacroActivity
+  target: BuffTarget | null
+  targetReady: boolean
+  coordinateCaptureBranchId: string | null
+  lastMatch: MacroMatchResult | null
+  lastError: string | null
+  hotkeyErrors: string[]
+  logs: string[]
+}
+
+export type SaveMacroDispatchStateRequest = {
+  stateId: string | null
+  name: string
+  enabled: boolean
+  matchMode: MacroMatchMode
+  threshold: number
+  searchRegion: NormalizedRect | null
+  crop: NormalizedRect | null
+  maskDataUrl?: string
+}
+
+export type SaveMacroDispatchBranchRequest = {
+  stateId: string
+  branchId: string | null
+  name: string
+  enabled: boolean
+  restoreCursor: boolean
+  searchRegion: NormalizedRect | null
+  crop: NormalizedRect | null
+  maskDataUrl?: string
+  actions: MacroAction[]
+}
+
 export type WindowResizeDirection =
   'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
 
@@ -313,6 +452,24 @@ export type BuffSentinelAPI = {
   onBuffExecutionLog: (callback: (message: string) => void) => () => void
   onBuffCapturePreview: (callback: (preview: BuffCapturePreview) => void) => () => void
   onBuffOverlayState: (callback: (state: BuffOverlayState) => void) => () => void
+  getMacroDispatchState: () => Promise<MacroDispatchState>
+  captureMacroDispatchPreview: () => Promise<BuffCapturePreview>
+  saveMacroDispatchSettings: (settings: MacroDispatchSettings) => Promise<MacroDispatchState>
+  updateMacroDispatchSearchRegion: (searchRegion: NormalizedRect) => Promise<MacroDispatchState>
+  saveMacroDispatchState: (request: SaveMacroDispatchStateRequest) => Promise<MacroDispatchState>
+  saveMacroDispatchBranch: (request: SaveMacroDispatchBranchRequest) => Promise<MacroDispatchState>
+  deleteMacroDispatchState: (stateId: string) => Promise<MacroDispatchState>
+  deleteMacroDispatchBranch: (stateId: string, branchId: string) => Promise<MacroDispatchState>
+  getMacroDispatchTemplate: (
+    stateId: string,
+    branchId?: string | null
+  ) => Promise<BuffTemplatePreview>
+  setMacroDispatchEnabled: (enabled: boolean) => Promise<MacroDispatchState>
+  startMacroCoordinateCapture: (stateId: string, branchId: string) => Promise<MacroDispatchState>
+  stopMacroCoordinateCapture: () => Promise<MacroDispatchState>
+  resetMacroDispatchConfig: () => Promise<MacroDispatchState>
+  onMacroDispatchState: (callback: (state: MacroDispatchState) => void) => () => void
+  onMacroDispatchMatch: (callback: (result: MacroMatchResult) => void) => () => void
   window: WindowControlsAPI
 }
 
@@ -480,6 +637,47 @@ export const buffSentinelApi: BuffSentinelAPI = {
   onBuffCapturePreview: (callback) =>
     createEventListener<BuffCapturePreview>('buff-capture-preview', callback),
   onBuffOverlayState: (callback) => createEventListener('buff-overlay-state', callback),
+  getMacroDispatchState: () =>
+    callTauri(() => invoke<MacroDispatchState>('get_macro_dispatch_state')),
+  captureMacroDispatchPreview: () =>
+    callTauri(() => invoke<BuffCapturePreview>('capture_macro_dispatch_preview')),
+  saveMacroDispatchSettings: (settings) =>
+    callTauri(() => invoke<MacroDispatchState>('save_macro_dispatch_settings', { settings })),
+  updateMacroDispatchSearchRegion: (searchRegion) =>
+    callTauri(() =>
+      invoke<MacroDispatchState>('update_macro_dispatch_search_region', { searchRegion })
+    ),
+  saveMacroDispatchState: (request) =>
+    callTauri(() => invoke<MacroDispatchState>('save_macro_dispatch_state', { request })),
+  saveMacroDispatchBranch: (request) =>
+    callTauri(() => invoke<MacroDispatchState>('save_macro_dispatch_branch', { request })),
+  deleteMacroDispatchState: (stateId) =>
+    callTauri(() => invoke<MacroDispatchState>('delete_macro_dispatch_state', { stateId })),
+  deleteMacroDispatchBranch: (stateId, branchId) =>
+    callTauri(() =>
+      invoke<MacroDispatchState>('delete_macro_dispatch_branch', { stateId, branchId })
+    ),
+  getMacroDispatchTemplate: (stateId, branchId) =>
+    callTauri(() =>
+      invoke<BuffTemplatePreview>('get_macro_dispatch_template', {
+        stateId,
+        branchId: branchId ?? null
+      })
+    ),
+  setMacroDispatchEnabled: (enabled) =>
+    callTauri(() => invoke<MacroDispatchState>('set_macro_dispatch_enabled', { enabled })),
+  startMacroCoordinateCapture: (stateId, branchId) =>
+    callTauri(() =>
+      invoke<MacroDispatchState>('start_macro_coordinate_capture', { stateId, branchId })
+    ),
+  stopMacroCoordinateCapture: () =>
+    callTauri(() => invoke<MacroDispatchState>('stop_macro_coordinate_capture')),
+  resetMacroDispatchConfig: () =>
+    callTauri(() => invoke<MacroDispatchState>('reset_macro_dispatch_config')),
+  onMacroDispatchState: (callback) =>
+    createEventListener<MacroDispatchState>('macro-dispatch-state', callback),
+  onMacroDispatchMatch: (callback) =>
+    createEventListener<MacroMatchResult>('macro-dispatch-match', callback),
   window: windowControls
 }
 

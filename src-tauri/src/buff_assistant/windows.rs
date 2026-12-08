@@ -1,6 +1,8 @@
 use windows_capture::window::Window;
+use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, IsIconic, IsWindow, IsWindowVisible,
+    GetClassNameW, GetClientRect, IsIconic, IsWindow, IsWindowVisible,
 };
 
 use super::model::{BuffTarget, CaptureWindowCandidate};
@@ -45,6 +47,34 @@ pub fn is_window_ready(window: Window) -> bool {
 
 pub fn is_window_alive(window: Window) -> bool {
     unsafe { IsWindow(window.as_raw_hwnd().cast()) != 0 }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn client_geometry(window: Window) -> Result<ClientGeometry, String> {
+    let hwnd = window.as_raw_hwnd();
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return Err("读取游戏客户区尺寸失败".into());
+    }
+    let mut origin = POINT { x: 0, y: 0 };
+    if unsafe { ClientToScreen(hwnd, &mut origin) } == 0 {
+        return Err("读取游戏客户区位置失败".into());
+    }
+    let width = (rect.right - rect.left).max(1) as u32;
+    let height = (rect.bottom - rect.top).max(1) as u32;
+    Ok(ClientGeometry {
+        x: origin.x,
+        y: origin.y,
+        width,
+        height,
+    })
 }
 
 pub fn foreground_candidate() -> Result<(Window, CaptureWindowCandidate), String> {

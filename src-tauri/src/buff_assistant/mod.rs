@@ -1,12 +1,12 @@
 mod audio;
-mod capture;
-mod detector;
+pub(crate) mod capture;
+pub(crate) mod detector;
 mod hotkey;
-mod model;
+pub(crate) mod model;
 mod restore;
-mod storage;
+pub(crate) mod storage;
 mod timeline;
-mod windows;
+pub(crate) mod windows;
 
 use std::{
     collections::HashMap,
@@ -861,6 +861,7 @@ pub fn update_buff_assistant_settings(
 ) -> Result<BuffAssistantState, String> {
     ensure_configuration_unlocked(&state)?;
     settings.monitor_hotkey = hotkey::normalize_monitor_hotkey(settings.monitor_hotkey.as_deref())?;
+    crate::macro_dispatch::validate_buff_monitor_hotkey(&app, settings.monitor_hotkey.as_deref())?;
     settings.sanitize();
     let (old_hotkey, mut next_config, storage_directory) = {
         let inner = state.lock();
@@ -2127,6 +2128,27 @@ pub fn initialize_monitor_hotkey(app: &AppHandle) {
 
 pub fn handle_monitor_hotkey_pressed(app: &AppHandle) {
     hotkey::handle_pressed(app);
+}
+
+pub(crate) fn shared_target(app: &AppHandle) -> Option<BuffTarget> {
+    app.state::<BuffAssistant>().lock().config.target.clone()
+}
+
+pub(crate) fn shared_capture_border_setting(app: &AppHandle) -> bool {
+    app.state::<BuffAssistant>()
+        .lock()
+        .config
+        .settings
+        .capture
+        .show_system_border
+}
+
+pub(crate) fn shared_preview(app: &AppHandle) -> Option<(Vec<u8>, BuffTarget)> {
+    app.state::<BuffAssistant>()
+        .lock()
+        .template_preview
+        .as_ref()
+        .map(|preview| (preview.png.clone(), preview.target.clone()))
 }
 
 fn listener_runtime_map(config: &BuffAssistantConfig) -> HashMap<String, ListenerRuntime> {

@@ -16,6 +16,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "pretauri:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/reset-dev-processes.ps1",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:build:release": "tauri build --config src-tauri/tauri.release.conf.json"
