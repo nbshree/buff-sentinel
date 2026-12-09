@@ -47,6 +47,7 @@ const SHARED_FRAME_WAIT_TIMEOUT: Duration = Duration::from_millis(800);
 const SHARED_RECOGNITION_RETRY_WINDOW: Duration = Duration::from_millis(650);
 const SHARED_RECOGNITION_RETRY_INTERVAL: Duration = Duration::from_millis(120);
 const MAX_SHARED_RECOGNITION_ATTEMPTS: u32 = 5;
+const PRE_ACTION_SETTLE_DELAY: Duration = Duration::from_millis(80);
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct StoredPreview {
@@ -972,6 +973,9 @@ fn run_trigger(app: AppHandle, token: u64) {
         return;
     }
     if let Some(pre_action) = &config.settings.pre_action_gesture {
+        if !wait_for_token(&app, token, PRE_ACTION_SETTLE_DELAY) {
+            return;
+        }
         if let Err(error) = input::send_gesture(pre_action) {
             finish_with_outcome(
                 &app,

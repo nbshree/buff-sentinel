@@ -24,18 +24,20 @@ mod platform {
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
                 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX,
-                MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-                MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+                MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+                MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+                MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
                 MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput,
                 VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
                 VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-                SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-                WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-                WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+                CallNextHookEx, GetMessageW, GetSystemMetrics, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+                LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetWindowsHookExW, UnhookWindowsHookEx,
+                WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+                WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
             },
         },
     };
@@ -49,6 +51,10 @@ mod platform {
     static KEY_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static SWALLOWED_KEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static SWALLOWED_MOUSE: AtomicU8 = AtomicU8::new(0);
+    const POINTER_MOVE_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+    const MOUSE_PRESS_DURATION: std::time::Duration = std::time::Duration::from_millis(25);
+    const MOUSE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
+    const DOUBLE_CLICK_GAP: std::time::Duration = std::time::Duration::from_millis(50);
 
     pub fn install(app: AppHandle) -> Result<(), String> {
         if APP.set(app).is_err() {
@@ -131,7 +137,8 @@ mod platform {
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let event = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-            if event.dwExtraInfo != INJECTED_EXTRA_INFO
+            if event.flags & LLMHF_INJECTED == 0
+                && event.dwExtraInfo != INJECTED_EXTRA_INFO
                 && let Some((button, released)) = mouse_button_from_message(wparam as u32, event)
             {
                 let bit = mouse_button_bit(button);
@@ -330,17 +337,43 @@ mod platform {
     }
 
     pub fn click(x: i32, y: i32, button: MouseButton, count: u8) -> Result<(), String> {
+        let absolute = absolute_mouse_position(x, y)?;
         move_cursor(x, y)?;
-        let mut inputs = Vec::with_capacity(usize::from(count) * 2);
-        for _ in 0..count.max(1) {
-            inputs.push(mouse_input(button, true));
-            inputs.push(mouse_input(button, false));
+        send_inputs(&[absolute_mouse_move_input(absolute)])?;
+        thread::sleep(POINTER_MOVE_SETTLE_DELAY);
+
+        let click_count = count.max(1);
+        for index in 0..click_count {
+            if let Err(error) = send_inputs(&[mouse_input_at(button, true, Some(absolute))]) {
+                release_mouse_best_effort(button);
+                return Err(error);
+            }
+            thread::sleep(MOUSE_PRESS_DURATION);
+            if let Err(error) = send_inputs(&[mouse_input_at(button, false, Some(absolute))]) {
+                release_mouse_best_effort(button);
+                return Err(error);
+            }
+            if index + 1 < click_count {
+                thread::sleep(DOUBLE_CLICK_GAP);
+            } else {
+                thread::sleep(MOUSE_RELEASE_DELAY);
+            }
         }
-        send_inputs(&inputs)
+        Ok(())
     }
 
     pub fn mouse_button(button: MouseButton) -> Result<(), String> {
-        send_inputs(&[mouse_input(button, true), mouse_input(button, false)])
+        if let Err(error) = send_inputs(&[mouse_input(button, true)]) {
+            release_mouse_best_effort(button);
+            return Err(error);
+        }
+        thread::sleep(MOUSE_PRESS_DURATION);
+        if let Err(error) = send_inputs(&[mouse_input(button, false)]) {
+            release_mouse_best_effort(button);
+            return Err(error);
+        }
+        thread::sleep(MOUSE_RELEASE_DELAY);
+        Ok(())
     }
 
     pub fn send_key(key: &str, modifiers: &[InputModifier]) -> Result<(), String> {
@@ -377,16 +410,29 @@ mod platform {
                         InputModifier::Shift => 0x10,
                     })
                     .collect::<Vec<u16>>();
-                let mut inputs = Vec::with_capacity((modifier_codes.len() + 1) * 2);
-                for code in &modifier_codes {
-                    inputs.push(keyboard_input(*code, false));
+                let modifier_downs = modifier_codes
+                    .iter()
+                    .map(|code| keyboard_input(*code, false))
+                    .collect::<Vec<_>>();
+                if !modifier_downs.is_empty()
+                    && let Err(error) = send_inputs(&modifier_downs)
+                {
+                    release_modifiers_best_effort(&modifier_codes);
+                    return Err(error);
                 }
-                inputs.push(mouse_input(*button, true));
-                inputs.push(mouse_input(*button, false));
-                for code in modifier_codes.iter().rev() {
-                    inputs.push(keyboard_input(*code, true));
+                if let Err(error) = send_inputs(&[mouse_input(*button, true)]) {
+                    release_modifiers_best_effort(&modifier_codes);
+                    return Err(error);
                 }
-                send_inputs(&inputs)
+                thread::sleep(MOUSE_PRESS_DURATION);
+                if let Err(error) = send_inputs(&[mouse_input(*button, false)]) {
+                    release_mouse_best_effort(*button);
+                    release_modifiers_best_effort(&modifier_codes);
+                    return Err(error);
+                }
+                release_modifiers_best_effort(&modifier_codes);
+                thread::sleep(MOUSE_RELEASE_DELAY);
+                Ok(())
             }
             InputGesture::Key { key, modifiers } => send_key(key, modifiers),
         }
@@ -414,6 +460,10 @@ mod platform {
     }
 
     fn mouse_input(button: MouseButton, pressed: bool) -> INPUT {
+        mouse_input_at(button, pressed, None)
+    }
+
+    fn mouse_input_at(button: MouseButton, pressed: bool, absolute: Option<(i32, i32)>) -> INPUT {
         let (flags, data) = match (button, pressed) {
             (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
             (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
@@ -426,18 +476,76 @@ mod platform {
             (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2.into()),
             (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2.into()),
         };
+        let (dx, dy, position_flags) = absolute.map_or((0, 0, 0), |(x, y)| {
+            (
+                x,
+                y,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            )
+        });
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
+                    dx,
+                    dy,
                     mouseData: data,
-                    dwFlags: flags,
+                    dwFlags: flags | position_flags,
                     time: 0,
                     dwExtraInfo: INJECTED_EXTRA_INFO,
                 },
             },
+        }
+    }
+
+    fn absolute_mouse_move_input(absolute: (i32, i32)) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: absolute.0,
+                    dy: absolute.1,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: INJECTED_EXTRA_INFO,
+                },
+            },
+        }
+    }
+
+    fn absolute_mouse_position(x: i32, y: i32) -> Result<(i32, i32), String> {
+        let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        if width <= 1 || height <= 1 {
+            return Err(format!("读取虚拟桌面尺寸失败：{width}×{height}"));
+        }
+        Ok((
+            normalize_mouse_axis(x, left, width),
+            normalize_mouse_axis(y, top, height),
+        ))
+    }
+
+    fn normalize_mouse_axis(value: i32, origin: i32, extent: i32) -> i32 {
+        let max_relative = i64::from(extent) - 1;
+        let relative = (i64::from(value) - i64::from(origin)).clamp(0, max_relative);
+        ((relative * 65_535 + max_relative / 2) / max_relative) as i32
+    }
+
+    fn release_mouse_best_effort(button: MouseButton) {
+        let _ = send_inputs(&[mouse_input(button, false)]);
+    }
+
+    fn release_modifiers_best_effort(codes: &[u16]) {
+        let releases = codes
+            .iter()
+            .rev()
+            .map(|code| keyboard_input(*code, true))
+            .collect::<Vec<_>>();
+        if !releases.is_empty() {
+            let _ = send_inputs(&releases);
         }
     }
 
@@ -542,6 +650,25 @@ mod platform {
             MouseButton::Middle => "鼠标中键",
             MouseButton::X1 => "鼠标侧键 1",
             MouseButton::X2 => "鼠标侧键 2",
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::normalize_mouse_axis;
+
+        #[test]
+        fn normalizes_virtual_desktop_coordinates() {
+            assert_eq!(normalize_mouse_axis(0, 0, 1920), 0);
+            assert_eq!(normalize_mouse_axis(1919, 0, 1920), 65_535);
+            assert_eq!(normalize_mouse_axis(-1920, -1920, 1920), 0);
+            assert_eq!(normalize_mouse_axis(-1, -1920, 1920), 65_535);
+        }
+
+        #[test]
+        fn clamps_coordinates_to_virtual_desktop_bounds() {
+            assert_eq!(normalize_mouse_axis(-50, 0, 1920), 0);
+            assert_eq!(normalize_mouse_axis(2500, 0, 1920), 65_535);
         }
     }
 }
