@@ -100,7 +100,7 @@ describe('SharedCapturePanel', () => {
 
     await user.click(await screen.findByRole('button', { name: '清空共享游戏窗口' }))
     await waitFor(() => expect(configuredApi.clearBuffCaptureTarget).toHaveBeenCalledOnce())
-    expect(await screen.findByText(/还没有共享目标/)).toBeVisible()
+    expect(screen.queryByText(/还没有共享目标/)).not.toBeInTheDocument()
   })
 
   it('shows previews emitted by the monitor hotkey', async () => {

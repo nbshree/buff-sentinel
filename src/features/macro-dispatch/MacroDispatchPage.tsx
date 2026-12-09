@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   CircleOff,
-  Crosshair,
   Images,
   Keyboard,
   Pause,
@@ -78,8 +77,7 @@ export function MacroDispatchPage({
     getTemplate,
     setEnabled,
     startCoordinateCapture,
-    stopCoordinateCapture,
-    resetConfig
+    stopCoordinateCapture
   } = controller
   const [searchRegion, setSearchRegion] = useState<NormalizedRect | null>(state.config.searchRegion)
   const [searchRegionEditorOpen, setSearchRegionEditorOpen] = useState(false)
@@ -90,7 +88,6 @@ export function MacroDispatchPage({
   const [branchDialogOpen, setBranchDialogOpen] = useState(false)
   const [branchStateId, setBranchStateId] = useState('')
   const [editingBranch, setEditingBranch] = useState<MacroDispatchBranch | null>(null)
-  const [resetConfirming, setResetConfirming] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const getStateTemplate = useCallback(
     (stateId: string) => getTemplate(stateId, null),
@@ -222,29 +219,8 @@ export function MacroDispatchPage({
     }
   }
 
-  async function handleReset(): Promise<void> {
-    setLocalError(null)
-    if (!resetConfirming) {
-      setResetConfirming(true)
-      return
-    }
-    try {
-      await resetConfig()
-      setResetConfirming(false)
-      setSearchRegion(null)
-      setSearchRegionEditorOpen(false)
-      setSettingsOpen(false)
-    } catch (reason) {
-      setLocalError(toMessage(reason))
-    }
-  }
-
   const locked = state.config.settings.enabled || isActivityBusy(state.activity)
   const status = statusFor(state.activity, state.config.settings.enabled)
-  const branchCount = state.config.states.reduce(
-    (count, stateConfig) => count + stateConfig.branches.length,
-    0
-  )
   const displayedError = localError ?? error ?? state.lastError
 
   return (
@@ -306,55 +282,6 @@ export function MacroDispatchPage({
           </div>
         </section>
 
-        <section className="macro-card macro-target-card">
-          <header>
-            <div>
-              <span className="macro-section-kicker">SHARED TARGET</span>
-              <h3>共享游戏窗口</h3>
-            </div>
-            <span className="macro-shared-source-badge">左侧统一管理</span>
-          </header>
-          {state.target ? (
-            <>
-              <strong>{state.target.windowTitle || state.target.processName}</strong>
-              <p>
-                {state.target.processName} · {state.target.referenceWidth}×
-                {state.target.referenceHeight}
-              </p>
-              <span className="macro-target-state" data-ready={state.targetReady}>
-                {state.targetReady ? '目标与模板已就绪' : '目标已选择，模板或动作未完成'}
-              </span>
-            </>
-          ) : (
-            <div className="macro-empty-inline">
-              <CircleOff aria-hidden="true" />
-              <p>请先在共享捕获中选择游戏窗口并完成捕获预览。</p>
-            </div>
-          )}
-          <dl className="macro-summary-list">
-            <div>
-              <dt>状态</dt>
-              <dd>{state.config.states.length}/12</dd>
-            </div>
-            <div>
-              <dt>分支</dt>
-              <dd>{branchCount}</dd>
-            </div>
-            <div>
-              <dt>触发</dt>
-              <dd>{formatOptionalGesture(state.config.settings.triggerGesture)}</dd>
-            </div>
-            <div>
-              <dt>前置动作</dt>
-              <dd>{formatOptionalGesture(state.config.settings.preActionGesture)}</dd>
-            </div>
-            <div>
-              <dt>启停热键</dt>
-              <dd>{formatOptionalGesture(state.config.settings.toggleGesture)}</dd>
-            </div>
-          </dl>
-        </section>
-
         <section className="macro-card macro-preview-card">
           <header>
             <div>
@@ -384,43 +311,6 @@ export function MacroDispatchPage({
           )}
         </section>
 
-        <section className="macro-card macro-coordinate-card">
-          <header>
-            <div>
-              <span className="macro-section-kicker">COORDINATE PICKER</span>
-              <h3>坐标采集</h3>
-            </div>
-            <Crosshair aria-hidden="true" />
-          </header>
-          <p>
-            在“编辑分支宏”弹窗中点击“采集坐标”，移动鼠标后按
-            <strong> {formatOptionalGesture(state.config.settings.coordinateGesture)} </strong>
-            记录当前屏幕坐标。
-          </p>
-        </section>
-
-        <section className="macro-card macro-danger-card">
-          <div>
-            <strong>清空智能宏配置</strong>
-            <p>删除全部状态、分支、模板、动作与热键设置，不影响 Buff 监控。</p>
-          </div>
-          <div className="macro-danger-card__actions">
-            <Button
-              disabled={busy || locked}
-              type="button"
-              variant="destructive"
-              onClick={() => void handleReset()}
-            >
-              <Trash2 aria-hidden="true" />
-              {resetConfirming ? '确认全部清空' : '清空全部配置'}
-            </Button>
-            {resetConfirming ? (
-              <Button type="button" variant="outline" onClick={() => setResetConfirming(false)}>
-                取消
-              </Button>
-            ) : null}
-          </div>
-        </section>
       </aside>
 
       <main className="macro-dispatch-dashboard">

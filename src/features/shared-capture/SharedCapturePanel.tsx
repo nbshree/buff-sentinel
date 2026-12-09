@@ -1,8 +1,6 @@
 import {
   Activity,
   Camera,
-  CheckCircle2,
-  CircleOff,
   Eye,
   RefreshCw,
   ScanLine,
@@ -248,40 +246,6 @@ export function SharedCapturePanel({ controller }: SharedCapturePanelProps): Rea
               ) : null}
             </div>
           ) : null}
-        </section>
-
-        <section className="shared-capture-card shared-capture-target-card">
-          <span className="shared-capture-kicker">CURRENT TARGET</span>
-          {state.config.target ? (
-            <>
-              <div className="shared-capture-target-card__heading">
-                <CheckCircle2 aria-hidden="true" />
-                <strong>
-                  {state.config.target.windowTitle || state.config.target.processName}
-                </strong>
-              </div>
-              <p>
-                {state.config.target.processName} · {state.config.target.className}
-              </p>
-              <dl>
-                <div>
-                  <dt>参考尺寸</dt>
-                  <dd>
-                    {state.config.target.referenceWidth}×{state.config.target.referenceHeight}
-                  </dd>
-                </div>
-                <div>
-                  <dt>捕获状态</dt>
-                  <dd>{preview ? '预览可用' : '等待预览'}</dd>
-                </div>
-              </dl>
-            </>
-          ) : (
-            <div className="shared-capture-no-target">
-              <CircleOff aria-hidden="true" />
-              <p>还没有共享目标。请选择一个游戏窗口并捕获预览。</p>
-            </div>
-          )}
         </section>
 
         <section className="shared-capture-card shared-capture-mini-preview">

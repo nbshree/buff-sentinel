@@ -18,12 +18,14 @@ function Harness({ sharedPreview = null }: { sharedPreview?: BuffCapturePreview 
 }
 
 describe('MacroDispatchPage', () => {
-  it('shows the shared-target requirement and returns to Buff monitoring', async () => {
+  it('hides redundant target and coordinate summary cards', async () => {
     installBuffSentinelApi(createBuffSentinelApi())
     renderWithUiProviders(<Harness />)
 
     expect(await screen.findByText('已暂停')).toBeInTheDocument()
-    expect(screen.getByText(/请先在共享捕获中选择游戏窗口/)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '共享游戏窗口' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '坐标采集' })).not.toBeInTheDocument()
+    expect(screen.queryByText('清空智能宏配置')).not.toBeInTheDocument()
   })
 
   it('reuses the shared capture preview without a separate preview button', async () => {
