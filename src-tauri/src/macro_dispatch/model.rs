@@ -396,8 +396,7 @@ impl Default for MacroDispatchConfig {
 impl MacroDispatchConfig {
     pub fn migrate(&mut self) {
         if self.schema_version < 2
-            && self.settings.trigger_gesture.as_ref()
-                == Some(&InputGesture::pre_action_default())
+            && self.settings.trigger_gesture.as_ref() == Some(&InputGesture::pre_action_default())
         {
             self.settings.trigger_gesture = Some(InputGesture::default());
         }

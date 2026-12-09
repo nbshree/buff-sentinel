@@ -1,19 +1,30 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createBuffSentinelApi, installBuffSentinelApi } from '../../test/test-utils'
 import { WindowTitleBar } from './WindowTitleBar'
 
 describe('WindowTitleBar', () => {
-  it('places the open-source notice after the update action', async () => {
+  it('places feedback after update and the open-source notice after feedback', async () => {
     const user = userEvent.setup()
     const api = createBuffSentinelApi()
+    const onOpenFeedback = vi.fn()
     installBuffSentinelApi(api)
-    render(<WindowTitleBar onCheckForUpdate={() => undefined} />)
+    render(<WindowTitleBar onCheckForUpdate={() => undefined} onOpenFeedback={onOpenFeedback} />)
 
     const updateButton = screen.getByRole('button', { name: '检查更新' })
+    const feedbackButton = screen.getByRole('button', { name: '意见反馈' })
     const noticeButton = screen.getByRole('button', { name: '开源免费 · 声明' })
+    expect(
+      updateButton.compareDocumentPosition(feedbackButton) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      feedbackButton.compareDocumentPosition(noticeButton) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    await user.click(feedbackButton)
+    expect(onOpenFeedback).toHaveBeenCalledTimes(1)
     expect(
       updateButton.compareDocumentPosition(noticeButton) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()

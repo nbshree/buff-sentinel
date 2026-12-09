@@ -214,7 +214,7 @@ describe('MacroDispatchPage', () => {
 describe('WorkspaceTabs', () => {
   it('supports accessible tab selection and keyboard navigation', async () => {
     const onChange = vi.fn()
-    renderWithUiProviders(<WorkspaceTabs active="buff" onChange={onChange} />)
+    renderWithUiProviders(<WorkspaceTabs active="buff" macroVisible onChange={onChange} />)
 
     const buffTab = screen.getByRole('tab', { name: /Buff 监控/ })
     const macroTab = screen.getByRole('tab', { name: /智能宏/ })

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
-import { LoaderCircle, MousePointerClick, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState, type MouseEvent, type RefObject } from 'react'
+import { LoaderCircle, MessageSquareText, MousePointerClick, RefreshCw } from 'lucide-react'
 
 import type { WindowResizeDirection } from '../../lib/buff-sentinel-api'
 import { OpenSourceSupportDialog } from './OpenSourceSupportDialog'
@@ -20,7 +20,9 @@ type WindowTitleBarProps = {
   title?: string
   version?: string
   className?: string
+  feedbackTriggerRef?: RefObject<HTMLButtonElement | null>
   onCheckForUpdate?: () => void
+  onOpenFeedback?: () => void
   updateBusy?: boolean
 }
 
@@ -39,7 +41,9 @@ export function WindowTitleBar({
   title = 'BuffFlow',
   version,
   className = '',
+  feedbackTriggerRef,
   onCheckForUpdate,
+  onOpenFeedback,
   updateBusy = false
 }: WindowTitleBarProps) {
   const [isMaximized, setIsMaximized] = useState(false)
@@ -132,12 +136,23 @@ export function WindowTitleBar({
             title="检查更新"
             type="button"
           >
-            {updateBusy ? (
-              <LoaderCircle className="window-title-bar__spinner" />
-            ) : (
-              <RefreshCw />
-            )}
+            {updateBusy ? <LoaderCircle className="window-title-bar__spinner" /> : <RefreshCw />}
             <span>{updateBusy ? '检查中' : '检查更新'}</span>
+          </button>
+        ) : null}
+        {onOpenFeedback ? (
+          <button
+            aria-label="意见反馈"
+            className="window-title-bar__feedback-button"
+            ref={feedbackTriggerRef}
+            onClick={onOpenFeedback}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            title="意见反馈"
+            type="button"
+          >
+            <MessageSquareText />
+            <span>意见反馈</span>
           </button>
         ) : null}
         <OpenSourceSupportDialog />

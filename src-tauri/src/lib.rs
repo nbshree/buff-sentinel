@@ -1,5 +1,6 @@
 mod buff_assistant;
 mod desktop;
+mod feature_access;
 mod macro_dispatch;
 mod platform;
 mod updater;
@@ -34,9 +35,12 @@ pub fn run() {
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let feature_access = feature_access::FeatureAccess::load(app.handle())?;
+            let macro_unlocked = feature_access.status().macro_unlocked;
+            app.manage(feature_access);
             let (buff_state, _notices) = buff_assistant::BuffAssistant::load(app.handle())?;
             let (macro_dispatch_state, _macro_notices) =
-                macro_dispatch::MacroDispatch::load(app.handle())?;
+                macro_dispatch::MacroDispatch::load(app.handle(), macro_unlocked)?;
             app.manage(buff_state);
             app.manage(macro_dispatch_state);
             app.manage(desktop::DesktopState::default());
@@ -63,6 +67,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
+            feature_access::get_feature_access_status,
+            feature_access::submit_feedback,
             updater::check_for_update,
             updater::install_update,
             buff_assistant::get_buff_assistant_state,

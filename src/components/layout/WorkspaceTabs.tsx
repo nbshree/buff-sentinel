@@ -4,6 +4,7 @@ export type WorkspaceTab = 'buff' | 'macro'
 
 type WorkspaceTabsProps = {
   active: WorkspaceTab
+  macroVisible: boolean
   onChange: (tab: WorkspaceTab) => void
 }
 
@@ -27,20 +28,22 @@ const tabs: Array<{
   }
 ]
 
-export function WorkspaceTabs({ active, onChange }: WorkspaceTabsProps) {
+export function WorkspaceTabs({ active, macroVisible, onChange }: WorkspaceTabsProps) {
+  const visibleTabs = macroVisible ? tabs : tabs.filter((tab) => tab.id !== 'macro')
+
   function handleKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number): void {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
     const direction = event.key === 'ArrowRight' ? 1 : -1
-    const nextIndex = (index + direction + tabs.length) % tabs.length
-    onChange(tabs[nextIndex].id)
-    document.getElementById(`workspace-tab-${tabs[nextIndex].id}`)?.focus()
+    const nextIndex = (index + direction + visibleTabs.length) % visibleTabs.length
+    onChange(visibleTabs[nextIndex].id)
+    document.getElementById(`workspace-tab-${visibleTabs[nextIndex].id}`)?.focus()
   }
 
   return (
     <nav className="workspace-tabs" aria-label="功能模块">
       <div className="workspace-tabs__list" role="tablist" aria-label="BuffFlow 工作区">
-        {tabs.map((tab, index) => {
+        {visibleTabs.map((tab, index) => {
           const Icon = tab.icon
           const selected = active === tab.id
           return (

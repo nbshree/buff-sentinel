@@ -74,9 +74,15 @@ pub struct MacroDispatch {
 }
 
 impl MacroDispatch {
-    pub fn load(app: &AppHandle) -> Result<(Self, Vec<String>), String> {
+    pub fn load(app: &AppHandle, macro_unlocked: bool) -> Result<(Self, Vec<String>), String> {
         let directory = storage::storage_directory(app)?;
-        let (config, notices) = storage::load_config(&directory);
+        let (mut config, mut notices) = storage::load_config(&directory);
+        if apply_feature_access(&mut config, macro_unlocked) {
+            notices.push("智能宏入口已锁定，本次启动保持暂停".into());
+            if let Err(error) = storage::save_config(&directory, &config) {
+                notices.push(error);
+            }
+        }
         let activity = if config.settings.enabled {
             MacroActivity::Ready
         } else {
@@ -214,6 +220,9 @@ pub fn save_macro_dispatch_settings(
     state: State<'_, MacroDispatch>,
     mut settings: MacroDispatchSettings,
 ) -> Result<MacroDispatchStateSnapshot, String> {
+    if settings.enabled {
+        crate::feature_access::ensure_macro_unlocked(&app)?;
+    }
     settings.sanitize()?;
     validate_against_buff_hotkey(&app, &settings)?;
     {
@@ -739,6 +748,7 @@ pub(crate) fn set_enabled_internal(
 ) -> Result<MacroDispatchStateSnapshot, String> {
     let state = app.state::<MacroDispatch>();
     if enabled {
+        crate::feature_access::ensure_macro_unlocked(app)?;
         ensure_configuration_editable(state.inner())?;
     }
     let target = buff_assistant::shared_target(app);
@@ -973,10 +983,7 @@ fn run_trigger(app: AppHandle, token: u64) {
         }
         append_log(
             &app,
-            format!(
-                "已执行前置宏动作：{}",
-                input::gesture_label(pre_action)
-            ),
+            format!("已执行前置宏动作：{}", input::gesture_label(pre_action)),
         );
     } else {
         append_log(&app, "未配置前置宏动作，直接进入识别");
@@ -2011,6 +2018,15 @@ fn now_millis() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
+fn apply_feature_access(config: &mut MacroDispatchConfig, macro_unlocked: bool) -> bool {
+    if macro_unlocked || !config.settings.enabled {
+        return false;
+    }
+
+    config.settings.enabled = false;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -2051,6 +2067,46 @@ mod tests {
         assert!(is_busy(MacroActivity::Capturing));
         assert!(is_busy(MacroActivity::Matching));
         assert!(is_busy(MacroActivity::Executing));
+    }
+
+    #[test]
+    fn locking_and_unlocking_preserves_macro_configuration() {
+        let mut config = MacroDispatchConfig::default();
+        config.settings.enabled = true;
+        config.search_region = Some(NormalizedRect {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.4,
+        });
+        config.states.push(MacroDispatchState {
+            id: "state-1".into(),
+            name: "状态一".into(),
+            enabled: true,
+            match_mode: BuffMatchMode::Pixel,
+            threshold: 0.9,
+            template: None,
+            branches: vec![MacroDispatchBranch {
+                id: "branch-1".into(),
+                name: "分支一".into(),
+                enabled: true,
+                template: None,
+                restore_cursor: true,
+                actions: Vec::new(),
+            }],
+        });
+        let search_region = config.search_region;
+        let states = config.states.clone();
+
+        assert!(apply_feature_access(&mut config, false));
+        assert!(!config.settings.enabled);
+        assert_eq!(config.search_region, search_region);
+        assert_eq!(config.states, states);
+
+        assert!(!apply_feature_access(&mut config, true));
+        assert!(!config.settings.enabled);
+        assert_eq!(config.search_region, search_region);
+        assert_eq!(config.states, states);
     }
 
     #[test]

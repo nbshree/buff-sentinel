@@ -81,6 +81,8 @@ export function createBuffSentinelApi(
 
   return {
     getAppVersion: vi.fn(async () => '0.1.0'),
+    getFeatureAccessStatus: vi.fn(async () => ({ macroUnlocked: false })),
+    submitFeedback: vi.fn(async () => ({ macroUnlocked: false })),
     checkForUpdate: vi.fn(async () => ({ currentVersion: '0.1.0', update: null })),
     installUpdate: vi.fn(async () => undefined),
     getBuffAssistantState: vi.fn(async () => buffState),

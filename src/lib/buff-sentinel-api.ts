@@ -384,6 +384,10 @@ export type AppUpdateDownloadEvent = {
   total: number | null
 }
 
+export type FeatureAccessStatus = {
+  macroUnlocked: boolean
+}
+
 export type WindowControlsAPI = {
   minimize: () => Promise<void>
   toggleMaximize: () => Promise<void>
@@ -396,6 +400,8 @@ export type WindowControlsAPI = {
 
 export type BuffSentinelAPI = {
   getAppVersion: () => Promise<string>
+  getFeatureAccessStatus: () => Promise<FeatureAccessStatus>
+  submitFeedback: (content: string) => Promise<FeatureAccessStatus>
   checkForUpdate: () => Promise<AppUpdateCheckResult>
   installUpdate: (onEvent: (event: AppUpdateDownloadEvent) => void) => Promise<void>
   getBuffAssistantState: () => Promise<BuffAssistantState>
@@ -535,6 +541,10 @@ const windowControls: WindowControlsAPI = {
 
 export const buffSentinelApi: BuffSentinelAPI = {
   getAppVersion: () => callTauri(() => invoke<string>('get_app_version')),
+  getFeatureAccessStatus: () =>
+    callTauri(() => invoke<FeatureAccessStatus>('get_feature_access_status')),
+  submitFeedback: (content) =>
+    callTauri(() => invoke<FeatureAccessStatus>('submit_feedback', { content })),
   checkForUpdate: () => callTauri(() => invoke<AppUpdateCheckResult>('check_for_update')),
   installUpdate: (onEvent) => {
     const eventChannel = new Channel<AppUpdateDownloadEvent>()
