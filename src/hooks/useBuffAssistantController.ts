@@ -46,6 +46,18 @@ const defaultState: BuffAssistantState = {
   hotkeyRegistrationError: null
 }
 
+const METRIC_LOG_INTERVAL_MS = 1_000
+
+type MetricLogState = {
+  at: number
+  present: boolean
+}
+
+type MetricLogUpdates = {
+  messages: string[]
+  nextState: Record<string, MetricLogState>
+}
+
 export type BuffAssistantController = ReturnType<typeof useBuffAssistantController>
 
 export function useBuffAssistantController() {
@@ -58,7 +70,7 @@ export function useBuffAssistantController() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const stateRef = useRef(state)
-  const lastMetricLogRef = useRef({ at: 0, present: false })
+  const lastMetricLogsRef = useRef<Record<string, MetricLogState>>({})
   const captureRestoreStartedRef = useRef(false)
   const windowsRequestGenerationRef = useRef(0)
 
@@ -133,31 +145,15 @@ export function useBuffAssistantController() {
         return next
       })
       const now = Date.now()
-      const primaryMetric = nextMetrics[0]
-      if (!primaryMetric) return
-      const statusChanged = primaryMetric.present !== lastMetricLogRef.current.present
-      if (statusChanged || now - lastMetricLogRef.current.at >= 1_000) {
-        const runtime = stateRef.current
-        const monitoring = runtime.isMonitoring && runtime.activity !== 'testing'
-        const listener = runtime.config.listeners.find(
-          (item) => item.id === primaryMetric.listenerId
-        )
-        const listenerRuntime = runtime.listeners.find(
-          (item) => item.id === primaryMetric.listenerId
-        )
-        const threshold = Math.round((listener?.settings.threshold ?? 0) * 100)
-        const remaining = listenerRuntime?.expectedAtUnixMs
-          ? Math.max(0, (listenerRuntime.expectedAtUnixMs - now) / 1000)
-          : null
-        appendLog(
-          `${listener?.name ?? '监听项'} · ${monitoring ? '监控' : '模板测试'}：置信度 ${Math.round(
-            primaryMetric.confidence * 100
-          )}%（阈值 ${threshold}%），${primaryMetric.present ? '已确认图标' : '未确认'}${
-            remaining === null ? '' : `，时间轴剩余 ${remaining.toFixed(1)} 秒`
-          }`
-        )
-        lastMetricLogRef.current = { at: now, present: primaryMetric.present }
-      }
+      const runtime = stateRef.current
+      const { messages, nextState } = collectMetricLogUpdates(
+        nextMetrics,
+        runtime,
+        lastMetricLogsRef.current,
+        now
+      )
+      for (const message of messages) appendLog(message)
+      lastMetricLogsRef.current = nextState
     })
     return () => {
       disposed = true
@@ -314,7 +310,7 @@ export function useBuffAssistantController() {
     setPreview(null)
     setMetrics({})
     setLogs([])
-    lastMetricLogRef.current = { at: 0, present: false }
+    lastMetricLogsRef.current = {}
     captureRestoreStartedRef.current = false
     return result
   }, [run])
@@ -339,7 +335,7 @@ export function useBuffAssistantController() {
     const result = await run(() => window.api.startBuffMonitor())
     stateRef.current = result
     setState(result)
-    lastMetricLogRef.current = { at: 0, present: false }
+    lastMetricLogsRef.current = {}
     appendLog('开始日常监控，等待脱战后下一次确认金周天')
     return result
   }, [appendLog, run])
@@ -358,7 +354,7 @@ export function useBuffAssistantController() {
         ...current,
         [listenerId]: { listenerId, confidence: 0, present: false }
       }))
-      lastMetricLogRef.current = { at: 0, present: false }
+      lastMetricLogsRef.current = {}
       const result = await run(() => window.api.startBuffTemplateTest(windowId, listenerId))
       stateRef.current = result
       setState(result)
@@ -446,6 +442,43 @@ function formatLogTime(date: Date): string {
   return [date.getHours(), date.getMinutes(), date.getSeconds()]
     .map((part) => String(part).padStart(2, '0'))
     .join(':')
+}
+
+export function collectMetricLogUpdates(
+  metrics: BuffMetric[],
+  state: BuffAssistantState,
+  lastLogs: Record<string, MetricLogState>,
+  now: number
+): MetricLogUpdates {
+  const monitoring = state.isMonitoring && state.activity !== 'testing'
+  const messages: string[] = []
+  const nextState = { ...lastLogs }
+  for (const metric of metrics) {
+    const previous = lastLogs[metric.listenerId]
+    const statusChanged = previous?.present !== metric.present
+    if (!statusChanged && previous && now - previous.at < METRIC_LOG_INTERVAL_MS) {
+      continue
+    }
+    const listener = state.config.listeners.find((item) => item.id === metric.listenerId)
+    const listenerRuntime = state.listeners.find((item) => item.id === metric.listenerId)
+    const threshold = Math.round((listener?.settings.threshold ?? 0) * 100)
+    const remaining = listenerRuntime?.expectedAtUnixMs
+      ? Math.max(0, (listenerRuntime.expectedAtUnixMs - now) / 1000)
+      : null
+    const kind = listener?.kind === 'prompt' ? '提示图标' : '监听图标'
+    messages.push(
+      `${listener?.name ?? '监听项'} · ${kind} · ${
+        monitoring ? '监控' : '模板测试'
+      }：置信度 ${Math.round(metric.confidence * 100)}%（阈值 ${threshold}%），${
+        metric.present ? '已确认图标' : '未确认'
+      }${remaining === null ? '' : `，时间轴剩余 ${remaining.toFixed(1)} 秒`}`
+    )
+    nextState[metric.listenerId] = {
+      at: now,
+      present: metric.present
+    }
+  }
+  return { messages, nextState }
 }
 
 function toMessage(reason: unknown): string {

@@ -116,6 +116,10 @@ impl MacroDispatch {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.lock().config.settings.enabled
+    }
+
     fn snapshot(&self, app: &AppHandle) -> MacroDispatchStateSnapshot {
         let inner = self.lock();
         let target = buff_assistant::shared_target(app);
@@ -1966,6 +1970,18 @@ fn snapshot_from_runtime(app: &AppHandle, inner: &RuntimeData) -> MacroDispatchS
 }
 
 fn emit_state(app: &AppHandle, snapshot: MacroDispatchStateSnapshot) {
+    crate::desktop::sync_macro_tray_state(app);
+    let _ = app.emit(STATE_EVENT, snapshot);
+}
+
+pub(crate) fn append_system_log(app: &AppHandle, message: impl Into<String>) {
+    let state = app.state::<MacroDispatch>();
+    let snapshot = {
+        let mut inner = state.lock();
+        push_log_locked(&mut inner, message.into());
+        snapshot_from_runtime(app, &inner)
+    };
+    // 直接发送状态，避免托盘更新失败时再次触发托盘同步。
     let _ = app.emit(STATE_EVENT, snapshot);
 }
 
