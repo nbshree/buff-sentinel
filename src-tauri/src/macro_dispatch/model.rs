@@ -71,6 +71,13 @@ impl InputGesture {
     }
 
     pub fn sanitize(&mut self) -> Result<(), String> {
+        self.sanitize_with_bare_key_policy(false)
+    }
+
+    fn sanitize_with_bare_key_policy(
+        &mut self,
+        allow_bare_letter_or_digit: bool,
+    ) -> Result<(), String> {
         match self {
             Self::Mouse { button, modifiers } => {
                 *modifiers = sanitize_modifiers(modifiers);
@@ -84,7 +91,7 @@ impl InputGesture {
                 if virtual_key_code(key).is_none() {
                     return Err(format!("不支持的触发按键：{key}"));
                 }
-                if is_letter_or_digit(key) && modifiers.is_empty() {
+                if !allow_bare_letter_or_digit && is_letter_or_digit(key) && modifiers.is_empty() {
                     return Err("字母或数字热键至少需要一个修饰键".into());
                 }
             }
@@ -173,14 +180,15 @@ impl Default for MacroDispatchSettings {
 
 impl MacroDispatchSettings {
     pub fn sanitize(&mut self) -> Result<(), String> {
-        for gesture in [
-            &mut self.trigger_gesture,
-            &mut self.pre_action_gesture,
-            &mut self.coordinate_gesture,
-            &mut self.toggle_gesture,
-        ]
-        .into_iter()
-        .flatten()
+        for gesture in [&mut self.trigger_gesture, &mut self.pre_action_gesture]
+            .into_iter()
+            .flatten()
+        {
+            gesture.sanitize_with_bare_key_policy(true)?;
+        }
+        for gesture in [&mut self.coordinate_gesture, &mut self.toggle_gesture]
+            .into_iter()
+            .flatten()
         {
             gesture.sanitize()?;
         }
@@ -793,6 +801,59 @@ mod tests {
         settings.coordinate_gesture = None;
         settings.toggle_gesture = None;
         assert!(settings.sanitize().is_ok());
+    }
+
+    #[test]
+    fn trigger_and_pre_action_accept_bare_letter_or_digit_keys() {
+        let mut settings = MacroDispatchSettings {
+            trigger_gesture: Some(InputGesture::Key {
+                key: "y".into(),
+                modifiers: Vec::new(),
+            }),
+            pre_action_gesture: Some(InputGesture::Key {
+                key: "4".into(),
+                modifiers: Vec::new(),
+            }),
+            ..MacroDispatchSettings::default()
+        };
+
+        settings
+            .sanitize()
+            .expect("bare trigger and pre-action keys");
+
+        assert_eq!(
+            settings.trigger_gesture,
+            Some(InputGesture::Key {
+                key: "Y".into(),
+                modifiers: Vec::new(),
+            })
+        );
+        assert_eq!(
+            settings.pre_action_gesture,
+            Some(InputGesture::Key {
+                key: "4".into(),
+                modifiers: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn safety_hotkeys_still_reject_bare_letter_or_digit_keys() {
+        let mut settings = MacroDispatchSettings {
+            coordinate_gesture: Some(InputGesture::Key {
+                key: "Y".into(),
+                modifiers: Vec::new(),
+            }),
+            ..MacroDispatchSettings::default()
+        };
+        assert!(settings.sanitize().is_err());
+
+        settings.coordinate_gesture = None;
+        settings.toggle_gesture = Some(InputGesture::Key {
+            key: "4".into(),
+            modifiers: Vec::new(),
+        });
+        assert!(settings.sanitize().is_err());
     }
 
     #[test]

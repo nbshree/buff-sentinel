@@ -449,6 +449,7 @@ export function MacroDispatchPage({
           <div className="macro-settings-dialog__body">
             <GestureRecorder
               allowClear
+              allowBareLetterOrDigit
               id="macro-trigger-gesture"
               label="触发手势"
               value={settingsDraft.triggerGesture}
@@ -458,6 +459,7 @@ export function MacroDispatchPage({
             />
             <GestureRecorder
               allowClear
+              allowBareLetterOrDigit
               id="macro-pre-action-gesture"
               label="前置宏动作"
               value={settingsDraft.preActionGesture}

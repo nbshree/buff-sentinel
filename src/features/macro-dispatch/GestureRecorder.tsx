@@ -14,6 +14,7 @@ type GestureRecorderProps = {
   value: MacroInputGesture | null
   disabled?: boolean
   allowClear?: boolean
+  allowBareLetterOrDigit?: boolean
   onChange: (gesture: MacroInputGesture | null) => void
 }
 
@@ -23,6 +24,7 @@ export function GestureRecorder({
   value,
   disabled = false,
   allowClear = false,
+  allowBareLetterOrDigit = false,
   onChange
 }: GestureRecorderProps) {
   const [recording, setRecording] = useState(false)
@@ -53,7 +55,11 @@ export function GestureRecorder({
       const key = normalizeEventKey(event.key)
       if (!key) return
       const modifiers = readModifiers(event)
-      if (isLetterOrDigit(key) && modifiers.length === 0) {
+      if (
+        !allowBareLetterOrDigit &&
+        isLetterOrDigit(key) &&
+        modifiers.length === 0
+      ) {
         setError('字母或数字热键至少需要 Ctrl、Alt、Shift 中的一个')
         return
       }
@@ -81,7 +87,7 @@ export function GestureRecorder({
       window.removeEventListener('mousedown', handleMouseDown, true)
       window.removeEventListener('contextmenu', preventDefault, true)
     }
-  }, [onChange, recording])
+  }, [allowBareLetterOrDigit, onChange, recording])
 
   return (
     <div className="macro-gesture-recorder">
@@ -107,7 +113,11 @@ export function GestureRecorder({
             <Keyboard aria-hidden="true" />
           )}
           <span>
-            {recording ? '请按下鼠标键或组合键…' : value ? formatGesture(value) : '未设置'}
+            {recording
+              ? `请按下鼠标键${allowBareLetterOrDigit ? '或按键' : '或组合键'}…`
+              : value
+                ? formatGesture(value)
+                : '未设置'}
           </span>
         </button>
         <Button
@@ -131,7 +141,9 @@ export function GestureRecorder({
         </Button>
       </div>
       <p id={`${id}-help`}>
-        支持鼠标中键、右键、侧键和键盘组合；字母与数字必须搭配修饰键。
+        {allowBareLetterOrDigit
+          ? '支持鼠标中键、右键、侧键和普通键盘按键；字母与数字可直接录入。'
+          : '支持鼠标中键、右键、侧键和键盘组合；字母与数字必须搭配修饰键。'}
         {allowClear ? '留空表示不使用此热键。' : ''}
       </p>
       {error ? (

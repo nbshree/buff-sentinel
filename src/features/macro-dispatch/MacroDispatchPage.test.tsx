@@ -82,6 +82,39 @@ describe('MacroDispatchPage', () => {
     )
   })
 
+  it('records bare letter and digit keys for trigger and pre-action', async () => {
+    const api = createBuffSentinelApi()
+    installBuffSentinelApi(api)
+    renderWithUiProviders(<Harness />)
+
+    await userEvent.click(await screen.findByRole('button', { name: '触发设置' }))
+    await userEvent.click(screen.getByRole('button', { name: '触发手势' }))
+    fireEvent.keyDown(window, { key: 'y' })
+    expect(document.getElementById('macro-trigger-gesture')).toHaveTextContent('Y')
+
+    await userEvent.click(screen.getByRole('button', { name: '前置宏动作' }))
+    fireEvent.keyDown(window, { key: '4' })
+    expect(document.getElementById('macro-pre-action-gesture')).toHaveTextContent('4')
+
+    await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() =>
+      expect(api.saveMacroDispatchSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          triggerGesture: {
+            type: 'key',
+            key: 'Y',
+            modifiers: []
+          },
+          preActionGesture: {
+            type: 'key',
+            key: '4',
+            modifiers: []
+          }
+        })
+      )
+    )
+  })
+
   it('uses right-click as trigger and middle-click as the pre-action by default', async () => {
     installBuffSentinelApi(createBuffSentinelApi())
     renderWithUiProviders(<Harness />)
